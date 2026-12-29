@@ -6,7 +6,7 @@
 //! 运行日志来自进程级环形缓冲，测试前后自行清空。
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
-use gpui_kit::{px, size, AppContext as _, Entity, MouseButton, TestAppContext, VisualTestContext};
+use gpui_kit::{InputEvent as _, px, size, AppContext as _, Entity, MouseButton, TestAppContext, VisualTestContext};
 
 use watt_service::engine::EngineStateDto;
 use watt_service::runtime_log::{runtime_log, RuntimeLogEntry};
@@ -15,20 +15,30 @@ use watt_toolkit_gpui::shell::{Page, Shell};
 use watt_toolkit_gpui::theme::{self, ThemePref};
 use watt_toolkit_gpui::ui_state::{self, UiState};
 
+/// 用例共享全局 `rust_i18n` 语言与 `ui_state`，并行执行时语言/主题切换会改变
+/// 另一用例的布局与可点击坐标；这里用进程内互斥串行化页面用例。
+static PAGE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_page_tests() -> std::sync::MutexGuard<'static, ()> {
+    PAGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn reset_ui_state() {
     ui_state::reset_for_tests(UiState::default());
     i18n::init("zh-Hans");
 }
 
 fn assert_label(cx: &mut VisualTestContext, label: &str, expect: bool) {
-    let present = cx.update(|window, _| window.try_find_by_label(label).is_some());
+    let present = cx.update(|window, _| !window.find_all_by_label(label).is_empty());
     assert_eq!(present, expect, "accessible label {label:?} 存在性不符预期");
 }
 
 fn click_label(cx: &mut VisualTestContext, label: &str) {
     let pos = cx.update(|window, _| {
         window
-            .try_find_by_label(label)
+            .find_all_by_label(label)
+            .into_iter()
+            .next()
             .unwrap_or_else(|| panic!("找不到可点击元素 {label:?}"))
             .bounds()
             .center()
@@ -45,8 +55,25 @@ fn draw(cx: &mut VisualTestContext) {
     });
 }
 
+/// 在内容区（窗口中部）派发一次鼠标滚轮滚动（负值向下），并完成一帧布局
+fn scroll_window(cx: &mut VisualTestContext, dy: f32) {
+    cx.update(|window, cx| {
+        window.dispatch_event(
+            gpui_kit::ScrollEvent {
+                position: gpui_kit::point(px(600.), px(400.)),
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(dy))),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    draw(cx);
+}
+
 #[gpui_kit::test]
 fn about_home_logs_pages_render_and_interact(cx: &mut TestAppContext) {
+    let _guard = lock_page_tests();
     // 运行日志为进程级单例：用例前后清空，避免污染其它测试
     watt_service::logs::runtime_logs_clear();
     reset_ui_state();
@@ -282,6 +309,7 @@ fn accel_page(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<Accelerat
 
 #[gpui_kit::test]
 fn accelerator_page_renders_and_interacts(cx: &mut TestAppContext) {
+    let _guard = lock_page_tests();
     reset_ui_state();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -489,6 +517,7 @@ fn settings_page(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<Settin
 
 #[gpui_kit::test]
 fn settings_page_renders_and_interacts(cx: &mut TestAppContext) {
+    let _guard = lock_page_tests();
     reset_ui_state();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -839,6 +868,310 @@ fn settings_page_renders_and_interacts(cx: &mut TestAppContext) {
     draw(&mut cx);
     assert_eq!(shell.read_with(&cx, |s, _| s.active_page()), Page::About);
     assert_label(&mut cx, &i18n::t("common.save"), false);
+
+    i18n::set_locale("zh-Hans");
+    ui_state::reset_for_tests(UiState::default());
+    draw(&mut cx);
+}
+
+/* ===================== IP 池管理页（M4 四） ===================== */
+
+use watt_config::CommunityHostsSettings;
+use watt_service::ip_pool::{DomainPoolDto, PoolDomainDto};
+use watt_toolkit_gpui::views::IpPoolPage;
+
+fn pool_page(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<IpPoolPage> {
+    shell.read_with(cx, |s, _| {
+        s.pool_page().expect("IP 池页应已创建").clone()
+    })
+}
+
+fn overview_item(pattern: &str, host: &str, sources: &[&str]) -> DomainPoolDto {
+    DomainPoolDto {
+        pattern: pattern.to_string(),
+        host: host.to_string(),
+        override_ips: if sources.contains(&"override") {
+            vec!["18.65.14.5".into()]
+        } else {
+            Vec::new()
+        },
+        dynamic_ips: if sources.contains(&"dynamic") {
+            vec!["2.2.2.2".into(), "3.3.3.3".into()]
+        } else {
+            Vec::new()
+        },
+        builtin_ips: if sources.contains(&"builtin") {
+            vec!["4.4.4.4".into()]
+        } else {
+            Vec::new()
+        },
+        sources: sources.iter().map(|s| (*s).to_string()).collect(),
+    }
+}
+
+#[gpui_kit::test]
+fn ip_pool_page_renders_and_interacts(cx: &mut TestAppContext) {
+    let _guard = lock_page_tests();
+    reset_ui_state();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(cx, ThemePref::Auto, None);
+    });
+
+    let mut shell_slot: Option<Entity<Shell>> = None;
+    let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let view = cx.new(|cx| Shell::new(window, cx));
+        shell_slot = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let shell = shell_slot.expect("窗口构建回调应被执行");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    draw(&mut cx);
+
+    /* 1. 进入 IP 池页：顶栏显示「刷新 IP 池」、隐藏「保存设置」 */
+    assert_eq!(shell.read_with(&cx, |s, _| s.active_page()), Page::Accelerator);
+    assert_label(&mut cx, &i18n::t("pool.refreshAll"), false);
+    click_label(&mut cx, "IP 池管理");
+    draw(&mut cx);
+    assert_eq!(shell.read_with(&cx, |s, _| s.active_page()), Page::Pool);
+    assert!(shell.read_with(&cx, |s, _| s.pool_page().is_some()));
+    assert_label(&mut cx, &i18n::t("pool.refreshAll"), true);
+    assert_label(&mut cx, &i18n::t("common.save"), false);
+
+    let page = pool_page(&shell, &cx);
+    /* 2. 内置备用池（编译期常量，无服务也加载）：7 组，点分组名展开/收起 */
+    assert_eq!(page.read_with(&cx, |p, _| p.builtin_count()), 7);
+    let patterns = page.read_with(&cx, |p, _| p.builtin_patterns());
+    let first_pattern = patterns[0].clone();
+    assert_label(&mut cx, &first_pattern, true);
+    click_label(&mut cx, &first_pattern);
+    draw(&mut cx);
+    assert!(page.read_with(&cx, |p, _| p.is_builtin_expanded(&first_pattern)));
+    click_label(&mut cx, &first_pattern);
+    draw(&mut cx);
+    assert!(!page.read_with(&cx, |p, _| p.is_builtin_expanded(&first_pattern)));
+
+    /* 3. 社区源卡：默认启用、表单默认值、开关可点击 */
+    assert_label(&mut cx, &i18n::t("pool.communityEnable"), true);
+    assert_label(&mut cx, &i18n::t("pool.communitySave"), true);
+    assert_label(&mut cx, &i18n::t("pool.communityRefresh"), true);
+    assert!(page.read_with(&cx, |p, _| p.community_enabled_state()));
+    let (url, interval) = page.read_with(&cx, |p, app| p.community_form_for_tests(app));
+    assert_eq!(url, CommunityHostsSettings::default().url);
+    assert_eq!(interval, "24");
+    // 社区卡位于内置备用池之下，先滚动到可见区域再点击开关
+    scroll_window(&mut cx, -360.);
+    click_label(&mut cx, &i18n::t("pool.communityEnable"));
+    draw(&mut cx);
+    assert!(!page.read_with(&cx, |p, _| p.community_enabled_state()));
+    click_label(&mut cx, &i18n::t("pool.communityEnable"));
+    draw(&mut cx);
+    assert!(page.read_with(&cx, |p, _| p.community_enabled_state()));
+    scroll_window(&mut cx, 360.);
+
+    // 注入已保存配置：下一帧回填输入框
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| {
+            p.set_community_for_tests(
+                CommunityHostsSettings {
+                    enabled: false,
+                    url: "https://mirror.example/hosts.json".into(),
+                    interval_hours: 12,
+                    last_fetch_ms: 1_700_000_000_000,
+                    last_error: Some("测试错误".into()),
+                },
+                cx,
+            );
+        });
+    });
+    draw(&mut cx);
+    draw(&mut cx);
+    let (url, interval) = page.read_with(&cx, |p, app| p.community_form_for_tests(app));
+    assert_eq!(url, "https://mirror.example/hosts.json");
+    assert_eq!(interval, "12");
+    assert!(!page.read_with(&cx, |p, _| p.community_enabled_state()));
+
+    /* 4. 动态池为空：显示空态与「新增域名」，无「清空全部」 */
+    assert_eq!(page.read_with(&cx, |p, _| p.domain_count()), 0);
+    assert_label(&mut cx, &i18n::t("pool.addDomain"), true);
+    assert_label(&mut cx, &i18n::t("pool.clearAll"), false);
+
+    /* 5. 注入域名池与探测结果：行操作、展开逐 IP 状态、不可用清理按钮 */
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| {
+            p.set_domains_for_tests(
+                vec![
+                    PoolDomainDto {
+                        host: "figma.com".into(),
+                        ips: vec!["1.1.1.1".into(), "2.2.2.2".into()],
+                        refreshed_at_ms: 1_700_000_000_000,
+                    },
+                    PoolDomainDto {
+                        host: "office.com".into(),
+                        ips: vec!["3.3.3.3".into()],
+                        refreshed_at_ms: 0,
+                    },
+                ],
+                cx,
+            );
+            p.set_probes_for_tests(
+                "figma.com",
+                vec![
+                    ("1.1.1.1".to_string(), Some(35)),
+                    ("2.2.2.2".to_string(), None),
+                ],
+                cx,
+            );
+            p.set_last_refresh_for_tests(2, 3, 5, cx);
+        });
+    });
+    draw(&mut cx);
+    assert_eq!(page.read_with(&cx, |p, _| p.domain_count()), 2);
+    assert_label(&mut cx, &i18n::t("pool.clearAll"), true);
+    assert_label(&mut cx, &format!("{} figma.com", i18n::t("pool.edit")), true);
+    assert_label(&mut cx, &format!("{} figma.com", i18n::t("pool.more")), true);
+    assert_label(&mut cx, &format!("{} office.com", i18n::t("pool.edit")), true);
+    assert_label(&mut cx, "figma.com", true);
+    assert_eq!(
+        page.read_with(&cx, |p, app| p.probe_status_text("figma.com", "1.1.1.1", app)),
+        "35 ms"
+    );
+    assert_eq!(
+        page.read_with(&cx, |p, app| p.probe_status_text("figma.com", "2.2.2.2", app)),
+        i18n::t("pool.unreachable")
+    );
+    assert_eq!(
+        page.read_with(&cx, |p, app| p.probe_status_text("figma.com", "9.9.9.9", app)),
+        i18n::t("pool.notProbed")
+    );
+    assert!(page.read_with(&cx, |p, _| p.has_probe("figma.com")));
+    assert!(!page.read_with(&cx, |p, _| p.has_probe("office.com")));
+
+    // 展开域名行：逐 IP 移除按钮 + 「移除 1 个不可用 IP」按钮
+    click_label(&mut cx, "figma.com");
+    draw(&mut cx);
+    assert!(page.read_with(&cx, |p, _| p.is_host_expanded("figma.com")));
+    assert_label(
+        &mut cx,
+        &format!("{} 1.1.1.1", i18n::t("pool.removeIp")),
+        true,
+    );
+    assert_label(
+        &mut cx,
+        &format!("{} 2.2.2.2", i18n::t("pool.removeIp")),
+        true,
+    );
+    let prune_label = "移除 1 个不可用 IP figma.com".to_string();
+    assert_label(&mut cx, &prune_label, true);
+    click_label(&mut cx, "figma.com");
+    draw(&mut cx);
+    assert!(!page.read_with(&cx, |p, _| p.is_host_expanded("figma.com")));
+
+    /* 6. 编辑弹层：新增打开 / 空域名校验阻止关闭 / 取消关闭 */
+    click_label(&mut cx, &i18n::t("pool.addDomain"));
+    draw(&mut cx);
+    assert!(page.read_with(&cx, |p, _| p.editor_open()));
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| p.submit_editor(cx));
+    });
+    draw(&mut cx);
+    assert!(page.read_with(&cx, |p, _| p.editor_open()));
+    assert!(!page.read_with(&cx, |p, _| p.is_saving()));
+    click_label(&mut cx, &i18n::t("pool.cancel"));
+    draw(&mut cx);
+    draw(&mut cx);
+    assert!(!page.read_with(&cx, |p, _| p.editor_open()));
+
+    /* 7. 注入总览：搜索 / 来源筛选 / 分页 / 展开来源分组 */
+    let mut overview = vec![
+        overview_item(
+            "*.figma-demo.example",
+            "figma-demo.example",
+            &["override", "builtin", "dns"],
+        ),
+        overview_item(
+            "api.figma-demo.example",
+            "api.figma-demo.example",
+            &["dynamic", "dns"],
+        ),
+    ];
+    for i in 0..18 {
+        overview.push(overview_item(
+            &format!("h{i}.example"),
+            &format!("h{i}.example"),
+            &["dns"],
+        ));
+    }
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| p.set_overview_for_tests(overview, cx));
+    });
+    draw(&mut cx);
+    assert_eq!(page.read_with(&cx, |p, _| p.overview_count()), 20);
+    assert_eq!(page.read_with(&cx, |p, _| p.filtered_overview_count()), 20);
+    assert_eq!(page.read_with(&cx, |p, _| p.overview_pages()), 2);
+    assert_eq!(page.read_with(&cx, |p, _| p.overview_page_no()), 1);
+    assert_label(&mut cx, &i18n::t("logs.nextPage"), true);
+    assert_label(&mut cx, "*.figma-demo.example", true);
+
+    // 搜索（大小写不敏感）
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.set_overview_keyword_for_tests("FIGMA-DEMO", window, cx);
+        });
+    });
+    draw(&mut cx);
+    assert_eq!(page.read_with(&cx, |p, _| p.filtered_overview_count()), 2);
+    assert_eq!(page.read_with(&cx, |p, _| p.overview_pages()), 1);
+
+    // 仅 DNS 筛选 + 关键词 → 无结果
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| p.set_overview_source_index_for_tests(4, cx));
+    });
+    draw(&mut cx);
+    assert_eq!(page.read_with(&cx, |p, _| p.overview_source_index()), 4);
+    assert_eq!(page.read_with(&cx, |p, _| p.filtered_overview_count()), 0);
+
+    // 清空关键词：18 条仅 DNS，回到 2 页
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.set_overview_keyword_for_tests("", window, cx);
+        });
+    });
+    draw(&mut cx);
+    assert_eq!(page.read_with(&cx, |p, _| p.filtered_overview_count()), 18);
+    assert_eq!(page.read_with(&cx, |p, _| p.overview_pages()), 2);
+
+    // 切回全部：20 条；翻到第 2 页再翻回
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| p.set_overview_source_index_for_tests(0, cx));
+    });
+    draw(&mut cx);
+    assert_eq!(page.read_with(&cx, |p, _| p.filtered_overview_count()), 20);
+    // 分页条位于总览表格底部：向下滚动后再点击上一页/下一页
+    scroll_window(&mut cx, -620.);
+    click_label(&mut cx, &i18n::t("logs.nextPage"));
+    draw(&mut cx);
+    assert_eq!(page.read_with(&cx, |p, _| p.overview_page_no()), 2);
+    click_label(&mut cx, &i18n::t("logs.prevPage"));
+    draw(&mut cx);
+    assert_eq!(page.read_with(&cx, |p, _| p.overview_page_no()), 1);
+
+    // 展开总览来源分组（先滚回总览表格顶部）
+    scroll_window(&mut cx, 620.);
+    scroll_window(&mut cx, -180.);
+    click_label(&mut cx, "*.figma-demo.example");
+    draw(&mut cx);
+    assert!(page.read_with(&cx, |p, _| p.is_overview_expanded("figma-demo.example")));
+    click_label(&mut cx, "*.figma-demo.example");
+    draw(&mut cx);
+    assert!(!page.read_with(&cx, |p, _| p.is_overview_expanded("figma-demo.example")));
+
+    /* 8. 离开 IP 池页：顶栏「刷新 IP 池」隐藏，页面实例缓存保留 */
+    click_label(&mut cx, "关于");
+    draw(&mut cx);
+    assert_eq!(shell.read_with(&cx, |s, _| s.active_page()), Page::About);
+    assert_label(&mut cx, &i18n::t("pool.refreshAll"), false);
+    assert!(shell.read_with(&cx, |s, _| s.pool_page().is_some()));
 
     i18n::set_locale("zh-Hans");
     ui_state::reset_for_tests(UiState::default());

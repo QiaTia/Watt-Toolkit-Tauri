@@ -22,7 +22,9 @@ use watt_service::engine::EngineStateDto;
 
 use crate::theme::ThemePref;
 use crate::ui_state;
-use crate::views::{AboutPage, AcceleratorPage, HomePage, LogsPage, SettingsEvent, SettingsPage};
+use crate::views::{
+    AboutPage, AcceleratorPage, HomePage, IpPoolPage, LogsPage, SettingsEvent, SettingsPage,
+};
 
 /// 侧栏展开宽度（对齐旧版 antd `a-layout-sider :width="208"`）
 const SIDEBAR_WIDTH: Pixels = px(208.);
@@ -122,6 +124,7 @@ pub struct Shell {
     logs_page: Option<Entity<LogsPage>>,
     accelerator_page: Option<Entity<AcceleratorPage>>,
     settings_page: Option<Entity<SettingsPage>>,
+    pool_page: Option<Entity<IpPoolPage>>,
     _subscriptions: Vec<Subscription>,
     _appearance_sub: Subscription,
 }
@@ -255,6 +258,7 @@ impl Shell {
             logs_page: None,
             accelerator_page: None,
             settings_page: None,
+            pool_page: None,
             _subscriptions: subscriptions,
             _appearance_sub: appearance_sub,
         };
@@ -317,7 +321,11 @@ impl Shell {
                     self.settings_page = Some(page);
                 }
             }
-            Page::Pool => {}
+            Page::Pool => {
+                if self.pool_page.is_none() {
+                    self.pool_page = Some(cx.new(|cx| IpPoolPage::new(window, cx)));
+                }
+            }
         }
     }
 
@@ -366,6 +374,11 @@ impl Shell {
         self.settings_page.as_ref()
     }
 
+    /// IP 池管理页视图（无头测试断言用）
+    pub fn pool_page(&self) -> Option<&Entity<IpPoolPage>> {
+        self.pool_page.as_ref()
+    }
+
     /// 切页（侧栏点击）
     pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.active != page {
@@ -398,12 +411,19 @@ impl Shell {
         let collapsed = self.collapsed;
         let title = crate::i18n::t(self.active.label_key());
         let show_save = self.active == Page::Settings;
+        let show_pool_refresh = self.active == Page::Pool;
         let save_loading = self
             .settings_page
             .as_ref()
             .map(|p| p.read(cx).is_saving())
             .unwrap_or(false);
         let save_label = crate::i18n::t("common.save");
+        let pool_refreshing = self
+            .pool_page
+            .as_ref()
+            .map(|p| p.read(cx).is_refreshing())
+            .unwrap_or(false);
+        let pool_refresh_label = crate::i18n::t("pool.refreshAll");
 
         h_flex()
             .h(TOP_BAR_HEIGHT)
@@ -440,6 +460,21 @@ impl Shell {
                                 .on_click(cx.listener(|this, _, _window, cx| {
                                     if let Some(page) = this.settings_page.clone() {
                                         page.update(cx, |page, cx| page.save_proxy(cx));
+                                    }
+                                })),
+                        )
+                    })
+                    .when(show_pool_refresh, |el| {
+                        el.child(
+                            Button::new("pool-refresh-all")
+                                .primary()
+                                .icon(IconName::RotateCw)
+                                .loading(pool_refreshing)
+                                .label(pool_refresh_label.clone())
+                                .accessibility_label(pool_refresh_label)
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    if let Some(page) = this.pool_page.clone() {
+                                        page.update(cx, |page, cx| page.refresh_all(cx));
                                     }
                                 })),
                         )
@@ -502,7 +537,7 @@ impl Shell {
             Page::Logs => self.logs_page.clone().map(|p| p.into_any_element()),
             Page::Accelerator => self.accelerator_page.clone().map(|p| p.into_any_element()),
             Page::Settings => self.settings_page.clone().map(|p| p.into_any_element()),
-            _ => None,
+            Page::Pool => self.pool_page.clone().map(|p| p.into_any_element()),
         };
         match view {
             Some(view) => view,

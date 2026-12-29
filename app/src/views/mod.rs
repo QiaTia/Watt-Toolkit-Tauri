@@ -1,4 +1,4 @@
-//! M4 页面视图：`about` / `home` / `logs` / `accelerator` / `settings`（IP 池待迁入）。
+//! M4 页面视图：`about` / `home` / `logs` / `accelerator` / `settings` / `ip_pool`。
 //!
 //! 约定：
 //! - 每个页面是一个独立的 GPUI `Entity`（由 `Shell` 按需创建并缓存，切页不丢状态）；
@@ -9,6 +9,7 @@
 pub mod about;
 pub mod accelerator;
 pub mod home;
+pub mod ip_pool;
 pub mod logs;
 pub mod settings;
 
@@ -29,6 +30,7 @@ use watt_service::engine::EngineStateDto;
 pub use about::AboutPage;
 pub use accelerator::AcceleratorPage;
 pub use home::HomePage;
+pub use ip_pool::IpPoolPage;
 pub use logs::LogsPage;
 pub use settings::{SettingsEvent, SettingsPage};
 

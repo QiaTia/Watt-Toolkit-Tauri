@@ -632,3 +632,43 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 
 1. **IpPoolPage**：概览/内置池/社区 hosts/域名池表格 + 编辑弹层 + 删除/清空二次确认（`widgets::confirm`）。
 2. **Update 组件**（随 M5）：UpdateModal / Banner / 首页顶栏更新红点接入自研 updater。
+
+---
+
+## 十七、M4 执行记录（四）：IpPoolPage（2026-12-29，`feat/gpui` 分支）
+
+### 17.1 产出
+
+| 文件 | 职责 |
+|------|------|
+| `app/src/views/ip_pool.rs`（新增，约 2470 行） | IP 池管理页完整实现：域名池卡片（汇总/最近刷新摘要/新增域名/清空全部/错误条/可展开表格逐 IP 探测状态与移除、不可用 IP 一键清理/编辑与「更多」菜单）＋加速域名 IP 总览（搜索/5 项来源筛选/15 条每页分页/来源标签/展开各来源 IP）＋内置备用池只读表（7 组可展开）＋社区 GitHub Hosts 源卡片（启用开关/URL/间隔表单、保存、立即拉取、上次更新、失败告警）＋编辑域名 Dialog（域名禁用态/IP 多行 Textarea/空域名校验/保存中防重入）＋删除域名/移除 IP/清空全部二次确认＋Toast 队列与 7 项单测 |
+| `app/src/shell.rs` | 注册并缓存 `IpPoolPage`；新增 `pool_page()` 访问器；顶栏「刷新 IP 池」仅在 IP 池页显示（loading 读 `is_refreshing`，点击调 `refresh_all`） |
+| `app/src/views/mod.rs` | 注册 `ip_pool` 模块并导出 `IpPoolPage` |
+| `app/tests/pages.rs` | 测试辅助改为 `find_all_by_label` 取首项（允许页面内多个同名按钮如顶栏+空态的「新增域名」）；新增 `scroll_window` 滚轮辅助；新增进程内 `PAGE_TEST_LOCK` 串行化共享 `rust_i18n`/`ui_state` 全局态的页面用例（修复并行用例下语言切换导致坐标漂移的偶发失败）；新增 `ip_pool_page_renders_and_interacts`（内置池展开、社区开关/回填、域名池空态/注入/探测状态/展开/清理按钮、编辑弹层校验与取消、总览搜索/筛选/分页/展开、切页隐藏顶栏按钮） |
+
+### 17.2 行为对齐与已知偏差
+
+- **顶栏刷新入口**：对齐 Vue `AppHeader.showPoolRefresh`——顶栏主按钮「刷新 IP 池」仅在 IP 池页显示；`refresh_all` 成功/空结果/失败分别 Toast（成功含 hosts/ok/candidates，空结果 info，失败 error 并写页面错误条），随后重载列表与总览；页面列表操作完成后统一重载总览（对齐 Vue `watch(pool.domains)`）。
+- **行操作与二次确认**：域名行提供「编辑」与「更多」下拉菜单（探测 / 从 DNS 刷新 / 删除），删除域名、移除单 IP、清空全部均走 `widgets::confirm` 二次确认（不可点遮罩关闭）；探测后展开行显示各 IP 状态（`未探测` muted / `不可用` danger / `N ms` success）并在存在不可用 IP 时显示「移除 N 个不可用 IP」。
+- **自绘表格**：沿用 GPUI 列表自绘行（与加速项目树/日志表风格一致），横向定宽列 + 域名/模式单行截断；总览分页复用 `pager`（避免组件库英文内置文案），筛选无结果保留表头与分页。
+- **按钮样式**：操作类链接按钮（编辑 / 更多 / 移除 IP）使用 `.text().text_color(primary|danger)` 而非 `.link()`（组件库 `.link()` 恒带下划线且默认深色，与 antd link 按钮差异较大）；行操作按钮间距 `gap_2`，截图验证后已去掉「更多」的额外下拉图标（避免「编辑⌄更多」拥挤）。
+- **编辑弹层**：`window.open_dialog` + 持久化 `InputState`/`TextareaState`（避免对话框重建丢编辑态）；编辑已有域名时域名输入禁用；保存失败就地 Toast 并保留弹层（对齐 Vue 弹层内 `message.error`）；保存成功异步关窗（`defer_in` 调 `close_dialog`）。
+- **社区源**：表单仅草稿态，点「保存」才写回；间隔输入上限 720（非法/空按 0）；`lastFetchMs`/`lastError` 由后端维护；拉取成功后重载社区设置、域名池与总览，失败 Toast 并重载设置以展示后端写入的 `lastError`。
+- **总览列宽修正（截图发现）**：来源列宽度由 260 调至 300、IP 数列 64，使 4 个来源标签（覆盖 IP/动态池/内置备用池/DNS 解析）单行展示（260 时第 4 个标签换行导致行高翻倍）；主表格操作列 150、IP 数 70、最近刷新 146。
+- **无服务降级**：内置备用池为编译期常量直接加载；其余列表/社区在无 `AppServices` 时为空、写操作提示 `服务未初始化`，无头测试不触发网络/磁盘。
+
+### 17.3 验证
+
+| 检查 | 结果 |
+|------|------|
+| `cargo test -p watt-toolkit-gpui` | lib **35 passed**（新增 IP 池 7 项单测：关键词过滤、来源筛选、IP 计数、来源映射、间隔解析夹紧、时间格式、筛选顺序）；`tests/pages.rs` **4 passed**（新增 `ip_pool_page_renders_and_interacts`）；`tests/shell.rs` **1 passed** |
+| 真机截屏（临时启用 gpui-kit `driver` 构建，截图后已还原 `app/Cargo.toml`/`Cargo.lock`） | 隔离数据目录复制真实数据（77 个域名 / 277 个 IP、64 域名总览）：浅色中文覆盖顶部/行展开+编辑弹层/「更多」菜单/总览/内置池/社区源；暗色英文覆盖顶部/总览/社区源；960×640 无横向溢出，暗色标签与主按钮对比度正常；截图发现并修复来源列换行与操作按钮拥挤/下划线问题 |
+| `cargo clippy -p watt-toolkit-gpui --all-targets` | **0 告警** |
+| `cargo check --workspace` | 通过（仅仓库原有 unused dependency 提示） |
+| `cargo test -p watt-service` | 未修改服务层（沿用 23 passed / 3 ignored） |
+| 宿主机基线 | 未启停引擎：无残留进程、`ProxyEnable=0`、hosts 无 `Steam++` 标记；临时数据/截图/脚本已清理 |
+
+### 17.4 后续（M5）
+
+1. **更新与分发**：自研 minisign updater、`update_check/update_install/open_external` 迁入 GPUI、UpdateModal / Banner、三端安装器、Tauri 0.6.0 → GPUI 静默升级演练。
+2. **稳定与切换**：全量回归、性能实测、删除 `ui/`（M6）。
