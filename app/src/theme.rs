@@ -1,0 +1,182 @@
+//! 主题：三态（light / dark / auto）+ 品牌语义 token 对齐 `ui/src/assets/base.css`。
+//!
+//! - `auto` 跟随系统外观（`WindowAppearance`），窗口外观变化由 `Shell` 订阅
+//!   `window.observe_window_appearance` 触发重算。
+//! - 品牌色覆盖在 gpui-kit 默认主题之上（每次切换主题后重新套用，避免 `Theme::change`
+//!   重载注册表主题时丢掉自定义色）：
+//!   | token | 浅色 | 深色 |
+//!   |---|---|---|
+//!   | `--bg` / background | `#f5f5f5` | `#000000` |
+//!   | `--bg-card` / sidebar、popover | `#ffffff` | `#141414` |
+//!   | `--text` / foreground | `rgba(0,0,0,.88)` | `rgba(255,255,255,.85)` |
+//!   | `--text-secondary` / muted_foreground | `rgba(0,0,0,.45)` | `rgba(255,255,255,.45)` |
+//!   | `--border` / border、sidebar_border | `#f0f0f0` | `#303030` |
+//!   | `--primary` / primary、ring | `#247bc7` | `#5a9cd5` |
+//!   | `--success` / `--danger` / `--warning` | `#22c55e` / `#ef4444` / `#f59e0b` | 同左 |
+//! - 原生标题栏（Windows `DWMWA_USE_IMMERSIVE_DARK_MODE`）同步为当前明暗，避免深色界面
+//!   顶一条白色标题栏（等价 Vue 版 `getCurrentWindow().setTheme(...)`）。
+
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::{rgb, App, Hsla, Window, WindowAppearance};
+
+/// 主题偏好（用户可选的三态；`Auto` 展开为实际浅/深）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemePref {
+    Light,
+    Dark,
+    Auto,
+}
+
+impl ThemePref {
+    pub const ALL: [ThemePref; 3] = [ThemePref::Light, ThemePref::Dark, ThemePref::Auto];
+
+    /// 持久化字符串（`UiState.theme_mode`）
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+            ThemePref::Auto => "auto",
+        }
+    }
+
+    /// 解析持久化字符串，未知值回退 `Auto`（与 Vue 版默认一致）
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "light" => ThemePref::Light,
+            "dark" => ThemePref::Dark,
+            _ => ThemePref::Auto,
+        }
+    }
+
+    /// 语言包中的显示名 key
+    pub fn label_key(self) -> &'static str {
+        match self {
+            ThemePref::Light => "settings.themeLight",
+            ThemePref::Dark => "settings.themeDark",
+            ThemePref::Auto => "settings.themeAuto",
+        }
+    }
+
+    /// 在下拉列表中的下标（与 [`ThemePref::ALL`] 顺序一致）
+    pub fn index(self) -> usize {
+        match self {
+            ThemePref::Light => 0,
+            ThemePref::Dark => 1,
+            ThemePref::Auto => 2,
+        }
+    }
+
+    /// 由当前界面语言下的显示名反查（Select 回传的是显示文本）
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|pref| crate::i18n::t(pref.label_key()) == label)
+    }
+}
+
+/// 系统外观是否为深色
+pub fn appearance_is_dark(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+/// 偏好 + 系统外观 → 实际是否深色
+pub fn resolve_dark(pref: ThemePref, appearance: WindowAppearance) -> bool {
+    match pref {
+        ThemePref::Light => false,
+        ThemePref::Dark => true,
+        ThemePref::Auto => appearance_is_dark(appearance),
+    }
+}
+
+/// 应用主题：设置 gpui-kit 主题模式、套用品牌色、同步原生标题栏。
+pub fn apply(cx: &mut App, pref: ThemePref, window: Option<&mut Window>) {
+    let appearance = match window.as_ref() {
+        Some(window) => window.appearance(),
+        None => cx.window_appearance(),
+    };
+    let dark = resolve_dark(pref, appearance);
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+
+    Theme::change(mode, None, cx);
+    Theme::update(cx, |theme| apply_brand_tokens(theme, dark));
+    crate::single_instance::set_title_bar_dark(dark);
+}
+
+fn hsla(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+
+/// 把 `base.css` 的设计令牌写入 gpui-kit 主题（`theme.colors` 与 `theme.tokens` 由
+/// [`Theme::update`] 统一协调，避免两处颜色漂移）。
+fn apply_brand_tokens(theme: &mut Theme, dark: bool) {
+    let background = if dark { hsla(0x000000) } else { hsla(0xf5f5f5) };
+    let card = if dark { hsla(0x141414) } else { hsla(0xffffff) };
+    let border = if dark { hsla(0x303030) } else { hsla(0xf0f0f0) };
+    let foreground = if dark {
+        hsla(0xffffff).opacity(0.85)
+    } else {
+        hsla(0x000000).opacity(0.88)
+    };
+    let muted_foreground = if dark {
+        hsla(0xffffff).opacity(0.45)
+    } else {
+        hsla(0x000000).opacity(0.45)
+    };
+    let primary = if dark {
+        hsla(0x5a9cd5)
+    } else {
+        hsla(0x247bc7)
+    };
+    let primary_tint = primary.opacity(if dark { 0.18 } else { 0.12 });
+
+    theme.colors.background = background;
+    theme.colors.foreground = foreground;
+    theme.colors.muted_foreground = muted_foreground;
+    theme.colors.border = border;
+    theme.colors.sidebar = card;
+    theme.colors.sidebar_foreground = foreground;
+    theme.colors.sidebar_border = border;
+    theme.colors.sidebar_accent = primary_tint;
+    theme.colors.sidebar_accent_foreground = primary;
+    theme.colors.popover = card;
+    theme.colors.popover_foreground = foreground;
+    theme.colors.primary = primary;
+    theme.colors.primary_foreground = hsla(0xffffff);
+    theme.colors.ring = primary;
+    theme.colors.accent = primary_tint;
+    theme.colors.success = hsla(0x22c55e);
+    theme.colors.danger = hsla(0xef4444);
+    theme.colors.warning = hsla(0xf59e0b);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_label_roundtrip() {
+        for pref in ThemePref::ALL {
+            assert_eq!(ThemePref::parse(pref.as_str()), pref);
+        }
+        assert_eq!(ThemePref::parse("unknown"), ThemePref::Auto);
+        assert_eq!(ThemePref::parse(""), ThemePref::Auto);
+    }
+
+    #[test]
+    fn resolve_dark_matrix() {
+        use WindowAppearance::{Dark, Light, VibrantDark, VibrantLight};
+        assert!(!resolve_dark(ThemePref::Light, Dark));
+        assert!(resolve_dark(ThemePref::Dark, Light));
+        assert!(resolve_dark(ThemePref::Auto, Dark));
+        assert!(resolve_dark(ThemePref::Auto, VibrantDark));
+        assert!(!resolve_dark(ThemePref::Auto, Light));
+        assert!(!resolve_dark(ThemePref::Auto, VibrantLight));
+    }
+}

@@ -1,13 +1,10 @@
-//! Watt Toolkit GPUI 原生壳（M2 宿主保活）：
-//! 单实例（隐藏 IPC 窗口）→ 服务装配（日志 / tokio / bootstrap / 后台任务）→ 960×640 固定窗口
-//! → 托盘 → 退出清理（引擎 shutdown + 终端代理还原）。
-
-mod services;
-mod single_instance;
-mod tray;
-mod views;
+//! Watt Toolkit GPUI 原生壳入口（M3 UI 基座）：
+//! 单实例（隐藏 IPC 窗口）→ 服务装配（日志 / tokio / bootstrap / 后台任务 / 界面状态与 i18n）
+//! → 960×640 固定窗口 + 应用外壳（Sidebar + 顶栏 + 内容区）→ 托盘
+//! → 退出清理（引擎 shutdown + 终端代理还原）。
 
 use gpui_kit::*;
+use watt_toolkit_gpui::{services, shell, single_instance, tray};
 
 fn main() {
     // 单实例：第二个进程经隐藏 IPC 窗口唤起已有主窗口后直接退出
@@ -15,8 +12,8 @@ fn main() {
         return;
     }
 
-    // 服务装配：日志（runtime_log 环形缓冲）→ tokio 运行时 → AppServices::bootstrap
-    // （首启迁移 / IP 池 / CA / 上次残留清理）→ 社区 hosts 循环 + 引擎状态桥接
+    // 服务装配：日志（runtime_log 环形缓冲）→ 界面状态 + i18n → tokio 运行时
+    // → AppServices::bootstrap（首启迁移 / IP 池 / CA / 上次残留清理）→ 后台任务
     if let Err(e) = services::init() {
         tracing::error!("启动失败: {e}");
         eprintln!("Watt Toolkit 启动失败: {e}");
@@ -24,7 +21,7 @@ fn main() {
     }
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(watt_toolkit_gpui::assets::AppAssets)
         .run(|cx| {
             gpui_kit::init(cx);
 
@@ -42,7 +39,7 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 // 记录主窗口原生 HWND：关闭隐藏 / 托盘唤起 / 单实例唤起都直接操作它
                 single_instance::record_main_window(window);
-                cx.new(|cx| views::RootView::new(window, cx))
+                cx.new(|cx| shell::Shell::new(window, cx))
             })
             .detach_and_log_err(cx);
 
@@ -57,7 +54,7 @@ fn main() {
     services::shutdown();
 }
 
-/// 调试构建的冒烟钩子（`WATT_GPUI_SMOKE=start` / `start-quit`），用于 M2 真机验证：
+/// 调试构建的冒烟钩子（`WATT_GPUI_SMOKE=start` / `start-quit`），用于 M2/M3 真机验证：
 /// 启动 1.5s 后触发一次加速启停；`start-quit` 在引擎进入运行态 1.5s 后正常退出
 /// （走 `cx.quit()` → `services::shutdown()` 完整清理链路）。release 构建不包含此代码。
 #[cfg(debug_assertions)]
@@ -76,14 +73,14 @@ mod smoke {
         cx.spawn(async move |cx| {
             let bg = cx.background_executor().clone();
             bg.timer(Duration::from_millis(1500)).await;
-            crate::services::toggle_accelerate();
+            watt_toolkit_gpui::services::toggle_accelerate();
             if mode == "start" {
                 return;
             }
-            // 等待引擎进入运行态（最长 30s；includes 证书/探测等耗时）
+            // 等待引擎进入运行态（最长 30s；含证书/探测等耗时）
             for _ in 0..300 {
                 bg.timer(Duration::from_millis(100)).await;
-                if crate::services::is_engine_running() {
+                if watt_toolkit_gpui::services::is_engine_running() {
                     break;
                 }
             }

@@ -177,6 +177,37 @@ mod imp {
             None => false,
         }
     }
+
+    /// 同步原生标题栏明暗（Windows 10 2004+ `DWMWA_USE_IMMERSIVE_DARK_MODE=20`，
+    /// 旧版本回退属性 19）。等价 Vue 版 `getCurrentWindow().setTheme(...)`。
+    pub fn set_title_bar_dark(dark: bool) {
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+
+        let hwnd = MAIN_HWND.load(Ordering::SeqCst);
+        if hwnd == 0 {
+            return;
+        }
+        let value: i32 = i32::from(dark);
+        let size = std::mem::size_of::<i32>() as u32;
+        unsafe {
+            let hwnd = hwnd as HWND;
+            let hr = DwmSetWindowAttribute(
+                hwnd,
+                20, // DWMWA_USE_IMMERSIVE_DARK_MODE
+                &value as *const i32 as *const core::ffi::c_void,
+                size,
+            );
+            if hr != 0 {
+                // Windows 10 1903/1909 使用属性 19
+                DwmSetWindowAttribute(
+                    hwnd,
+                    19,
+                    &value as *const i32 as *const core::ffi::c_void,
+                    size,
+                );
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -195,8 +226,12 @@ mod imp {
     pub fn hide_main_window() -> bool {
         false
     }
+
+    /// 非 Windows 平台标题栏由系统外观决定（macOS 另在 AppKit 阶段补齐）
+    pub fn set_title_bar_dark(_dark: bool) {}
 }
 
 pub use imp::{
     acquire_or_focus_existing, focus_main_window, hide_main_window, record_main_window,
+    set_title_bar_dark,
 };

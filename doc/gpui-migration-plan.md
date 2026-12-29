@@ -437,3 +437,55 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 3. 退出清理 `shutdown_engine` 在 System 模式下约耗时 5s（引擎优雅关停）；与 Tauri 版 `RunEvent::Exit` 同路径。当前托盘图标随 `cx.quit()` 立即移除，进程在后台完成清理后退出。
 4. macOS 单实例/隐藏仍为占位（当前规划 Windows 全量验收）；`smoke` 钩子仅 debug 构建包含（`#[cfg(debug_assertions)]` + 环境变量门控）。
 5. M2 未改动 `src-tauri` 与 `watt-service`（仅 app crate 与文档）；`cargo test -p watt-service` 仍为 23 passed / 3 ignored，clippy 对 app 无新告警。
+
+---
+
+## 十三、M3 执行记录（2026-12-29，`feat/gpui` 分支）
+
+### 13.1 产出
+
+| 文件 | 职责 |
+|------|------|
+| `app/src/lib.rs`（新增） | 库入口：`rust_i18n::i18n!("locales", fallback = "zh-Hans")`（宏生成的 `t!` 目标须在 crate 根）+ 模块导出，供 `main.rs` 与 `tests/` 共用 |
+| `app/src/ui_state.rs`（新增） | `Settings/UiState.json`（`themeMode` / `locale` / `sidebarCollapsed`，serde camelCase + 默认值容错，临时文件 + rename 原子写入）；`init/current/update/load_from/save_to` |
+| `app/src/i18n.rs` + `app/locales/*.json`（新增） | 5 语言（zh-Hans/zh-Hant/ja/en/fr）共 **294 键/语言**（292 业务键 + 2 个 `shell.*` 键）；`normalize/init/set_locale/current/t/label_of/index_of` |
+| `scripts/convert-locales.mjs`（新增） | 一次性转换：`ui/src/locales/*.ts` → `app/locales/*.json`（去 TS 语法求值、`{name}`→`%{name}`、合并 `shell.*`、键集合一致性 + 残留占位符校验，失败退出码 1） |
+| `app/src/theme.rs`（新增） | 三态 `ThemePref`（Light/Dark/Auto）+ 品牌 token 对齐 `base.css`（见 13.2）+ 原生标题栏 DWM 同步（`DWMWA_USE_IMMERSIVE_DARK_MODE=20`，回退 19） |
+| `app/src/shell.rs`（新增，取代 M0 冒烟页 `views.rs`） | 应用外壳：Sidebar（6 项导航 + 图标 + 折叠 + 底部引擎状态徽标/启停按钮）+ 顶栏（`SidebarToggleButton`、页面标题、语言与主题 `Select`）+ 占位内容区；landing 规则（引擎未运行 → 网络加速页）；订阅引擎事件与系统外观变化 |
+| `app/src/assets.rs`（新增） | `AppAssets` = 组件默认 `Assets` + `icon_assets![House, Rocket, Network, Settings, FileText, Info]`（默认集不含侧栏图标，整套 `AllAssets` 过重） |
+| `app/src/widgets/{mod,confirm,toast}.rs`（新增） | `confirm`：`AlertDialog` 封装（不可点遮罩关闭、必须显式选择，对齐项目「破坏性操作二次确认」约定）；`toast`：`Notification` 四类薄封装 |
+| `app/src/services.rs` | 启动时加载 `UiState` 并 `i18n::init`；新增 `try_services()`；`toggle_accelerate` 在未装配服务（无头测试）时静默忽略 |
+| `app/tests/shell.rs`（新增） | `#[gpui_kit::test]` 无头集成测试：landing / 侧栏 6 项无障碍标签 / 点击切页 / 折叠与 `UiState` / 5 语言即时切换 / 主题三态与品牌色断言 |
+
+### 13.2 主题 token 映射（对齐 `ui/src/assets/base.css`）
+
+| token | 浅色 | 深色 | 写入字段 |
+|-------|------|------|----------|
+| `--bg` | `#f5f5f5` | `#000000` | `colors.background` |
+| `--bg-card` | `#ffffff` | `#141414` | `colors.sidebar` / `colors.popover` |
+| `--text` | `rgba(0,0,0,.88)` | `rgba(255,255,255,.85)` | `colors.foreground` / `sidebar_foreground` / `popover_foreground` |
+| `--text-secondary` | `rgba(0,0,0,.45)` | `rgba(255,255,255,.45)` | `colors.muted_foreground` |
+| `--border` | `#f0f0f0` | `#303030` | `colors.border` / `sidebar_border` |
+| `--primary` | `#247bc7` | `#5a9cd5` | `colors.primary` / `ring`；选中态 `sidebar_accent` = primary 12% / 18% 透明，`sidebar_accent_foreground` = primary |
+| `--success` / `--danger` / `--warning` | `#22c55e` / `#ef4444` / `#f59e0b` | 同左 | `colors.success` / `danger` / `warning` |
+
+每次切换主题 `Theme::change` + `Theme::update` 重新套用（防止重载注册表主题时丢失品牌色）；`Auto` 由 `WindowAppearance::Dark/VibrantDark` 解析，`window.observe_window_appearance` 在系统外观变化时仅 `Auto` 模式重算。
+
+### 13.3 验证
+
+| 检查 | 结果 |
+|------|------|
+| `cargo test -p watt-toolkit-gpui --lib` | **10 passed**（i18n 5 语言与缺键回退、theme 解析与明暗矩阵、ui_state 缺文件/损坏/缺字段/往返） |
+| `cargo test -p watt-toolkit-gpui --test shell` | **1 passed**：landing=Accelerator；zh-Hans 6 项侧栏文案可达；点击「设置」「关于」切页；折叠按钮切换并写 `UiState`；zh-Hant/ja/en/fr 切换后 `Home/首頁/ホーム/Accueil` 出现且「首页」消失；Dark/Light/Auto 切换后 `Theme::global().is_dark()`、`primary`（`#5a9cd5`/`#247bc7`）、`background`（`#000000`/`#f5f5f5`）断言通过 |
+| 真机运行（隔离数据目录 + `UiState.json` 预置） | 浅色中文（`light`/`zh-Hans`）、暗色英文（`dark`/`en`）、暗色折叠（`sidebarCollapsed=true`）三种状态经 PrintWindow 截图核对：Sidebar 208px（折叠后图标栏）、6 项图标与选中态、顶栏标题/下拉、底部引擎徽标与「一键加速」按钮、无溢出/截断 |
+| 原生标题栏 | 暗色主题下 `DwmGetWindowAttribute(hwnd, 20) == 1`（PrintWindow 截图里标题栏显示为白色是截取方式限制，实际 DWM 已生效） |
+| 引擎链路回归 | `WATT_GPUI_SMOKE=start-quit`：System 模式启动后 `ProxyEnable=1/127.0.0.1:26501`，退出还原 `ProxyEnable=0/127.0.0.1:9000`、26501 关闭、退出码 0、日志无 ERROR |
+| 静态检查 | `cargo clippy -p watt-toolkit-gpui --all-targets` 0 告警；`cargo check --workspace` 通过（仅仓库原有 unused dependency 提示）；`cargo test -p watt-service` 23 passed / 3 ignored |
+
+### 13.4 遗留 / 说明
+
+1. **`widgets/table.rs`、`widgets/form.rs` 暂缓**：M3 只落地 `confirm` 与 `toast`；表格分页/筛选与表单校验封装等 M4 首个真实页面（IpPool / Settings）落地时按实际需要沉淀，避免凭空设计 API。
+2. **语言切换后主题下拉显示名**：`SelectState` 的选项更新需要窗口上下文（`set_items(..., window, cx)`），在 `SelectEvent` 回调中经 `refresh_theme_select` 标记 + `render` 内 `cx.defer_in` 刷新；语言下拉选项为语言自称，无需刷新。
+3. **品牌区图标**：当前为 `primary` 圆角方块 + "W" 占位，M4 迁移 About/顶栏时换成真实 `app-icon` 资源。
+4. **无头测试环境未注入资产源**：图标在测试中不加载（不影响标签/交互断言）；生产由 `AppAssets` 提供图标。
+5. **Vue 侧 `ui/` 仍保留**：`app/locales/*.json` 是转换产物，M6 删除 `ui/` 后成为唯一事实来源（脚本可留作历史参考或一并删除）。

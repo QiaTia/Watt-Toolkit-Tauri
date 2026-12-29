@@ -1,7 +1,7 @@
 [package]
 name = "watt-toolkit-gpui"
 version.workspace = true
-description = "Watt Toolkit（GPUI 原生壳，M2 宿主保活）"
+description = "Watt Toolkit（GPUI 原生壳，M3 UI 基座）"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
@@ -24,6 +24,9 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rust-i18n = "4"
 dirs = "6"
 # 取原生 HWND（Window 实现 raw_window_handle::HasWindowHandle）
 raw-window-handle = "0.6"
@@ -31,9 +34,19 @@ raw-window-handle = "0.6"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+# 无头 UI 集成测试（M3 验收：gpui_kit::test）；test-support 仅测试构建启用
+gpui-kit = { version = "~1.2", default-features = false, features = [
+    "gpui-pre",
+    "component",
+    "assets",
+    "test-support",
 ] }

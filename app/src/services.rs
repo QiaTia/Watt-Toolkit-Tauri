@@ -34,6 +34,10 @@ pub fn init() -> Result<(), String> {
     let data_dir = resolve_data_dir();
     tracing::info!(data_dir = %data_dir.display(), "GPUI 壳启动");
 
+    // 界面状态（主题 / 语言 / 侧栏折叠）与 i18n 需在窗口创建前就绪
+    let ui_state = crate::ui_state::init(&data_dir);
+    crate::i18n::init(&ui_state.locale);
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("watt-worker")
@@ -111,6 +115,11 @@ pub fn services() -> Arc<AppServices> {
         .clone()
 }
 
+/// 可空版本：供视图在无头测试等未装配服务的环境下安全降级（不订阅事件、视为引擎未运行）
+pub fn try_services() -> Option<Arc<AppServices>> {
+    SERVICES.get().cloned()
+}
+
 /// 全局 tokio 运行时
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     RUNTIME
@@ -128,12 +137,16 @@ pub fn is_engine_running() -> bool {
 /// 在 tokio 运行时上异步执行；完成后由引擎事件桥接刷新原子状态，托盘轮询同步文案。
 /// 操作在途时重复调用直接忽略（`TOGGLE_BUSY` 防止并发启停）。
 pub fn toggle_accelerate() {
+    // 未装配服务（如无头测试）时静默忽略，不让视图层崩溃
+    let (Some(runtime), Some(services)) = (RUNTIME.get(), SERVICES.get().cloned()) else {
+        tracing::debug!("服务尚未初始化，忽略加速启停请求");
+        return;
+    };
     if TOGGLE_BUSY.swap(true, Ordering::SeqCst) {
         tracing::debug!("忽略重复的加速启停请求（上一次仍在进行）");
         return;
     }
-    let services = services();
-    runtime().spawn(async move {
+    runtime.spawn(async move {
         tracing::info!("开始切换加速");
         match services.toggle_accelerate().await {
             Ok(state) => tracing::info!(?state, "切换加速完成"),
