@@ -1,7 +1,7 @@
 //! 加速项目：云端目录获取 / 勾选持久化 / 连通性测试。
 
 use serde::Serialize;
-use watt_cloud::model::AccelerateCatalog;
+pub use watt_cloud::model::{AccelerateCatalog, AccelerateProject, AccelerateProjectGroup};
 
 use crate::state::AppServices;
 

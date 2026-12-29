@@ -22,7 +22,7 @@ use watt_service::engine::EngineStateDto;
 
 use crate::theme::ThemePref;
 use crate::ui_state;
-use crate::views::{AboutPage, HomePage, LogsPage};
+use crate::views::{AboutPage, AcceleratorPage, HomePage, LogsPage};
 
 /// 侧栏展开宽度（对齐旧版 antd `a-layout-sider :width="208"`）
 const SIDEBAR_WIDTH: Pixels = px(208.);
@@ -116,6 +116,7 @@ pub struct Shell {
     about_page: Option<Entity<AboutPage>>,
     home_page: Option<Entity<HomePage>>,
     logs_page: Option<Entity<LogsPage>>,
+    accelerator_page: Option<Entity<AcceleratorPage>>,
     _subscriptions: Vec<Subscription>,
     _appearance_sub: Subscription,
 }
@@ -244,6 +245,7 @@ impl Shell {
             about_page: None,
             home_page: None,
             logs_page: None,
+            accelerator_page: None,
             _subscriptions: subscriptions,
             _appearance_sub: appearance_sub,
         };
@@ -276,7 +278,13 @@ impl Shell {
                     self.logs_page = Some(page);
                 }
             }
-            Page::Accelerator | Page::Pool | Page::Settings => {}
+            Page::Accelerator => {
+                if self.accelerator_page.is_none() {
+                    self.accelerator_page =
+                        Some(cx.new(|cx| AcceleratorPage::new(window, cx)));
+                }
+            }
+            Page::Pool | Page::Settings => {}
         }
     }
 
@@ -313,6 +321,11 @@ impl Shell {
     /// 日志页视图（未进入过该页为 `None`；无头测试断言用）
     pub fn logs_page(&self) -> Option<&Entity<LogsPage>> {
         self.logs_page.as_ref()
+    }
+
+    /// 加速页视图（lang 规则的默认落地页；无头测试断言用）
+    pub fn accelerator_page(&self) -> Option<&Entity<AcceleratorPage>> {
+        self.accelerator_page.as_ref()
     }
 
     /// 切页（侧栏点击）
@@ -426,6 +439,7 @@ impl Shell {
             Page::About => self.about_page.clone().map(|p| p.into_any_element()),
             Page::Home => self.home_page.clone().map(|p| p.into_any_element()),
             Page::Logs => self.logs_page.clone().map(|p| p.into_any_element()),
+            Page::Accelerator => self.accelerator_page.clone().map(|p| p.into_any_element()),
             _ => None,
         };
         match view {

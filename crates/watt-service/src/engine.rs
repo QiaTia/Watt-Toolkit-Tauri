@@ -7,6 +7,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+pub use watt_core::probe_cache::ProbeSummary;
 use watt_cert::ca::CaCertificate;
 use watt_config::{DnsSettings, DomainRule, ProxyMode, TwoLevelAgentSettings};
 use watt_core::engine::{EngineConfig, EngineState};

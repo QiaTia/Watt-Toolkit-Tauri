@@ -146,6 +146,12 @@ fn apply_brand_tokens(theme: &mut Theme, dark: bool) {
     } else {
         hsla(0x247bc7)
     };
+    // 主按钮配色（对齐 Vue `a-config-provider` 的 colorPrimary：hover/active 取同色系浅深阶）
+    let (primary_hover, primary_active) = if dark {
+        (hsla(0x72aee0), hsla(0x4a8ac4))
+    } else {
+        (hsla(0x3b8dd3), hsla(0x1b64a5))
+    };
     let primary_tint = primary.opacity(if dark { 0.18 } else { 0.12 });
 
     theme.colors.background = background;
@@ -160,7 +166,24 @@ fn apply_brand_tokens(theme: &mut Theme, dark: bool) {
     theme.colors.popover = card;
     theme.colors.popover_foreground = foreground;
     theme.colors.primary = primary;
-    theme.colors.primary_foreground = hsla(0xffffff);
+    // 品牌色系的实心按钮/标签统一白字（尤其深色主题下 gpui-kit 默认前景会落到深色，
+    // 导致绿底/红底标签文字对比度极低）
+    let on_brand = hsla(0xffffff);
+    theme.colors.primary_foreground = on_brand;
+    // gpui-kit 的 Button* 语义 token 与 colors.primary 相互独立：不覆盖的话
+    // `.primary()` 按钮仍是默认深灰蓝（#1E293B），与 Vue 版主色不一致。
+    theme.colors.button_primary = primary;
+    theme.colors.button_primary_hover = primary_hover;
+    theme.colors.button_primary_active = primary_active;
+    theme.colors.button_primary_foreground = on_brand;
+    theme.colors.success_foreground = on_brand;
+    theme.colors.danger_foreground = on_brand;
+    theme.colors.warning_foreground = on_brand;
+    theme.colors.info_foreground = on_brand;
+    theme.colors.button_success_foreground = on_brand;
+    theme.colors.button_danger_foreground = on_brand;
+    theme.colors.button_warning_foreground = on_brand;
+    theme.colors.button_info_foreground = on_brand;
     theme.colors.ring = primary;
     theme.colors.accent = primary_tint;
     theme.colors.success = hsla(0x22c55e);

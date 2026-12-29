@@ -22,6 +22,8 @@ pub struct UiState {
     pub locale: String,
     /// 侧栏是否折叠（仅图标）
     pub sidebar_collapsed: bool,
+    /// 加速页分组展开态（None = 尚未保存，按云端 `show`/已勾选计算默认值）
+    pub accel_active_groups: Option<Vec<String>>,
 }
 
 impl Default for UiState {
@@ -30,6 +32,7 @@ impl Default for UiState {
             theme_mode: "auto".into(),
             locale: "zh-Hans".into(),
             sidebar_collapsed: false,
+            accel_active_groups: None,
         }
     }
 }
@@ -141,6 +144,7 @@ mod tests {
             theme_mode: "dark".into(),
             locale: "en".into(),
             sidebar_collapsed: true,
+            accel_active_groups: Some(vec!["github".into(), "steam".into()]),
         };
         save_to(&dir, &state).expect("save");
         assert_eq!(load_from(&dir), state);
@@ -149,6 +153,7 @@ mod tests {
         let text = std::fs::read_to_string(file_path(&dir)).unwrap();
         assert!(text.contains("\"themeMode\""), "实际内容: {text}");
         assert!(text.contains("\"sidebarCollapsed\""));
+        assert!(text.contains("\"accelActiveGroups\""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -172,6 +177,7 @@ mod tests {
         assert_eq!(state.locale, "ja");
         assert_eq!(state.theme_mode, "auto");
         assert!(!state.sidebar_collapsed);
+        assert!(state.accel_active_groups.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

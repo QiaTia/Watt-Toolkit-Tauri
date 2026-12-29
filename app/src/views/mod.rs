@@ -1,4 +1,4 @@
-//! M4 页面视图：`about` / `home` / `logs`（其余页面按复杂度递增逐步迁入）。
+//! M4 页面视图：`about` / `home` / `logs` / `accelerator`（其余页面按复杂度递增逐步迁入）。
 //!
 //! 约定：
 //! - 每个页面是一个独立的 GPUI `Entity`（由 `Shell` 按需创建并缓存，切页不丢状态）；
@@ -7,6 +7,7 @@
 //! - 全部文案走 `crate::i18n`，颜色走 `cx.theme()`（明暗两套自动适配）。
 
 pub mod about;
+pub mod accelerator;
 pub mod home;
 pub mod logs;
 
@@ -25,6 +26,7 @@ use gpui_kit::{
 use watt_service::engine::EngineStateDto;
 
 pub use about::AboutPage;
+pub use accelerator::AcceleratorPage;
 pub use home::HomePage;
 pub use logs::LogsPage;
 

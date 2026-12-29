@@ -198,3 +198,279 @@ fn about_home_logs_pages_render_and_interact(cx: &mut TestAppContext) {
     i18n::set_locale("zh-Hans");
     watt_service::logs::runtime_logs_clear();
 }
+
+/* ===================== 加速页（M4 二） ===================== */
+
+use watt_config::{DomainRule, DomainRuleFields, ProxyMode, ProxySettings};
+use watt_service::accelerate::{AccelerateCatalog, AccelerateProject, AccelerateProjectGroup};
+use watt_service::engine::ProbeSummary;
+use watt_toolkit_gpui::views::AcceleratorPage;
+
+fn accel_project(
+    id: &str,
+    name: &str,
+    default_checked: bool,
+    server_side: bool,
+    host: &str,
+) -> AccelerateProject {
+    AccelerateProject {
+        id: id.into(),
+        name: name.into(),
+        order: 0,
+        port: 443,
+        default_checked,
+        server_side,
+        rule: DomainRule {
+            match_domain_names: vec![host.into()],
+            listening_domain_names: vec![host.into()],
+            order: 0,
+            fields: DomainRuleFields::default(),
+        },
+        items: Vec::new(),
+    }
+}
+
+/// 目录顺序刻意打乱：[Steam(未选), Google(已选), GitHub(已选，含子项)]
+fn accel_catalog() -> AccelerateCatalog {
+    let mut gh = accel_project("gh-web", "GitHub Web", true, false, "github.com");
+    gh.items
+        .push(accel_project("gh-gist", "GitHub Gist", false, false, "gist.github.com"));
+    AccelerateCatalog {
+        groups: vec![
+            AccelerateProjectGroup {
+                id: "steam".into(),
+                name: "Steam".into(),
+                order: 0,
+                show: false,
+                items: vec![accel_project(
+                    "steam-store",
+                    "Steam Store",
+                    false,
+                    true,
+                    "store.steampowered.com",
+                )],
+            },
+            AccelerateProjectGroup {
+                id: "google".into(),
+                name: "Google 翻译".into(),
+                order: 0,
+                show: true,
+                items: vec![accel_project(
+                    "google-translate",
+                    "Google Translate",
+                    true,
+                    false,
+                    "translate.googleapis.com",
+                )],
+            },
+            AccelerateProjectGroup {
+                id: "github".into(),
+                name: "GitHub".into(),
+                order: 0,
+                show: true,
+                items: vec![gh],
+            },
+        ],
+    }
+}
+
+fn accel_page(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<AcceleratorPage> {
+    shell.read_with(cx, |s, _| {
+        s.accelerator_page().expect("加速页应已创建").clone()
+    })
+}
+
+#[gpui_kit::test]
+fn accelerator_page_renders_and_interacts(cx: &mut TestAppContext) {
+    reset_ui_state();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(cx, ThemePref::Auto, None);
+    });
+
+    let mut shell_slot: Option<Entity<Shell>> = None;
+    let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let view = cx.new(|cx| Shell::new(window, cx));
+        shell_slot = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let shell = shell_slot.expect("窗口构建回调应被执行");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    draw(&mut cx);
+
+    /* 1. 落地页即加速页（无服务：目录未加载） */
+    assert_eq!(shell.read_with(&cx, |s, _| s.active_page()), Page::Accelerator);
+    let page = accel_page(&shell, &cx);
+    assert!(shell.read_with(&cx, |s, _| s.accelerator_page().is_some()));
+    assert_eq!(accel_read(&page, &cx, |p| p.checked_count()), 0);
+
+    /* 2. 注入设置与目录：默认勾选回退云端默认值（Google + GitHub Web），来源 cloud */
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| {
+            page.set_data_for_tests(ProxySettings::default(), accel_catalog(), "cloud", cx);
+        });
+    });
+    draw(&mut cx);
+    assert_eq!(accel_read(&page, &cx, |p| p.mode()), ProxyMode::Hosts);
+    assert_eq!(accel_read(&page, &cx, |p| p.source().map(str::to_string)), Some("cloud".into()));
+    assert_eq!(accel_read(&page, &cx, |p| p.total_count()), 4);
+    assert_eq!(accel_read(&page, &cx, |p| p.checked_count()), 2);
+    assert_eq!(
+        accel_read(&page, &cx, |p| p.visible_group_names()),
+        vec!["GitHub".to_string(), "Google 翻译".to_string(), "Steam".to_string()]
+    );
+    // 默认展开：show=true 或含勾选项；Steam 未勾选且 show=false → 折叠
+    assert!(accel_read(&page, &cx, |p| p.is_group_open("github")));
+    assert!(accel_read(&page, &cx, |p| p.is_group_open("google")));
+    assert!(!accel_read(&page, &cx, |p| p.is_group_open("steam")));
+    // 模式按钮、启动按钮、服务端加速标签
+    assert_label(&mut cx, "Hosts 模式", true);
+    assert_label(&mut cx, "系统代理", true);
+    assert_label(&mut cx, "PAC 模式", true);
+    assert_label(&mut cx, "仅代理端口", true);
+
+    /* 3. 模式切换（未运行）：更新内存设置 → 说明含端口 */
+    assert!(accel_read(&page, &cx, |p| p.current_mode_description()).contains("修改 hosts"));
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| page.select_mode(ProxyMode::Pac, cx));
+    });
+    draw(&mut cx);
+    assert_eq!(accel_read(&page, &cx, |p| p.mode()), ProxyMode::Pac);
+    assert!(accel_read(&page, &cx, |p| p.current_mode_description()).contains("26501"));
+
+    /* 4. 折叠/展开分组并持久化到 UiState */
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| page.toggle_group_open("steam", cx));
+    });
+    draw(&mut cx);
+    assert!(accel_read(&page, &cx, |p| p.is_group_open("steam")));
+    assert!(ui_state::current()
+        .accel_active_groups
+        .unwrap_or_default()
+        .contains(&"steam".to_string()));
+
+    /* 5. 检索过滤：命中分组自动展开；清空检索恢复检索前展开态 */
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| page.set_keyword_for_tests("github", cx));
+    });
+    draw(&mut cx);
+    assert_eq!(
+        accel_read(&page, &cx, |p| p.visible_group_names()),
+        vec!["GitHub".to_string()]
+    );
+    assert!(accel_read(&page, &cx, |p| p.is_group_open("steam")));
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| page.set_keyword_for_tests("", cx));
+    });
+    draw(&mut cx);
+    assert_eq!(accel_read(&page, &cx, |p| p.visible_group_names()).len(), 3);
+    // 退出检索恢复：Steam 仍为展开（第 4 步已手动展开）
+    assert!(accel_read(&page, &cx, |p| p.is_group_open("steam")));
+
+    /* 6. 勾选联动：子项独立勾选；父项取消整树取消；父项勾选整树启用 */
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| page.toggle_project("gh-gist", cx));
+    });
+    assert_eq!(accel_read(&page, &cx, |p| p.checked_count()), 3);
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| page.toggle_project("gh-web", cx));
+    });
+    assert_eq!(accel_read(&page, &cx, |p| p.checked_count()), 1);
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| page.toggle_project("gh-web", cx));
+    });
+    assert_eq!(accel_read(&page, &cx, |p| p.checked_count()), 3);
+    // 内存设置同步 + 初始化标记置位（避免后续保存设置覆盖勾选）
+    assert!(accel_read(&page, &cx, |p| p
+        .loaded_settings()
+        .enabled_accelerate_ids_initialized));
+    assert_eq!(
+        accel_read(&page, &cx, |p| p
+            .loaded_settings()
+            .enabled_accelerate_ids
+            .len()),
+        3
+    );
+
+    /* 7. 全选 / 清空按钮（点击真实按钮） */
+    click_label(&mut cx, "全选");
+    draw(&mut cx);
+    assert_eq!(accel_read(&page, &cx, |p| p.checked_count()), 4);
+    assert_label(&mut cx, "清空", true);
+    click_label(&mut cx, "清空");
+    draw(&mut cx);
+    assert_eq!(accel_read(&page, &cx, |p| p.checked_count()), 0);
+    assert_label(&mut cx, "全选", true);
+
+    /* 8. 分组勾选：未选分组点击 → 全选；再点 → 全不选 */
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| page.toggle_group("steam", cx));
+    });
+    assert_eq!(accel_read(&page, &cx, |p| p.checked_count()), 1);
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| page.toggle_group("steam", cx));
+    });
+    assert_eq!(accel_read(&page, &cx, |p| p.checked_count()), 0);
+
+    /* 9. 运行态：按钮切换为「停止加速」、模式不可切换、探测摘要文案 */
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| {
+            page.set_state_for_tests(
+                EngineStateDto::Running {
+                    started_at: chrono::Utc::now(),
+                    mode: "Hosts".into(),
+                },
+                cx,
+            );
+        });
+    });
+    draw(&mut cx);
+    assert!(accel_read(&page, &cx, |p| p.running()));
+    assert_eq!(
+        accel_read(&page, &cx, |p| p.probe_text()),
+        "正在探测网络节点，按连接时长择优排序…"
+    );
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| {
+            page.set_probe_summary_for_tests(
+                Some(ProbeSummary {
+                    hosts: 1,
+                    candidates: 3,
+                    ok: 2,
+                    fastest_ms: Some(45),
+                    finished: true,
+                }),
+                cx,
+            );
+        });
+    });
+    draw(&mut cx);
+    assert_eq!(
+        accel_read(&page, &cx, |p| p.probe_text()),
+        "已择优 2/3 个节点，最快 45ms"
+    );
+    // 运行中切换模式被忽略
+    cx.update(|_window, cx| {
+        page.update(cx, |page, cx| page.select_mode(ProxyMode::System, cx));
+    });
+    assert_eq!(accel_read(&page, &cx, |p| p.mode()), ProxyMode::Pac);
+
+    /* 10. 语言切换：按钮文案即时刷新为英文，占位符刷新不 panic */
+    i18n::set_locale("en");
+    draw(&mut cx);
+    draw(&mut cx);
+    assert_label(&mut cx, &i18n::t("accel.modes.hosts.label"), true);
+    assert_label(&mut cx, &i18n::t("accel.selectAll"), true);
+
+    i18n::set_locale("zh-Hans");
+    ui_state::reset_for_tests(UiState::default());
+    draw(&mut cx);
+}
+
+fn accel_read<R>(
+    page: &Entity<AcceleratorPage>,
+    cx: &VisualTestContext,
+    f: impl FnOnce(&AcceleratorPage) -> R,
+) -> R {
+    page.read_with(cx, |page, _| f(page))
+}

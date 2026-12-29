@@ -532,7 +532,53 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 
 ### 14.4 下一批（M4 剩余）
 
-1. **AcceleratorPage**：模式 Segmented（运行中禁用并提示）+ 启停/统计/探测摘要 + 项目目录（云端/缓存 Tag、搜索、全选/清空、刷新、分组折叠态持久化到 `UiState` 或独立文件、分组三态勾选、连通性测试与延迟配色）+ 说明卡片；启动引擎参数装配下沉到共享 helper（与托盘/一键加速一致）。
-2. **SettingsPage**：通用/代理/二级代理/DNS（有序列表增删改 + 上下移 + 默认DoH测试）/证书（安装/卸载/生成/导出/诊断）/更新设置；表单控件封装（字段行 + 说明）可按实际需要沉淀到 `widgets/form.rs`。
-3. **IpPoolPage**：概览/内置池/社区 hosts/域名池表格 + 编辑弹层 + 删除二次确认（`widgets::confirm`）+ 清空确认。
-4. **Update 组件**（M5 前置或同步）：UpdateModal / Banner 待 updater 完成后接入。
+1. **SettingsPage**：通用/代理/二级代理/DNS（有序列表增删改 + 上下移 + 默认DoH测试）/证书（安装/卸载/生成/导出/诊断）/更新设置；表单控件封装（字段行 + 说明）可按实际需要沉淀到 `widgets/form.rs`。
+2. **IpPoolPage**：概览/内置池/社区 hosts/域名池表格 + 编辑弹层 + 删除二次确认（`widgets::confirm`）+ 清空确认。
+3. **Update 组件**（M5 前置或同步）：UpdateModal / Banner 待 updater 完成后接入。
+
+---
+
+## 十五、M4 执行记录（二）：AcceleratorPage（2026-12-29，`feat/gpui` 分支）
+
+### 15.1 产出
+
+| 文件 | 职责 |
+|------|------|
+| `app/src/views/accelerator.rs`（新增） | 加速页完整实现：模式分段开关（Hosts / 系统代理 / PAC / 仅代理端口；运行中禁用、切换持久化）＋启停卡（状态圆点/文案/错误、启停按钮、探测摘要、上行/下行流量）＋加速项目卡（来源 Tag、搜索、全选/清空、刷新、分组树/子项勾选、连通性测试、延迟配色）＋说明卡；初始载入（设置→目录→状态）、引擎事件订阅、1s 流量轮询、15s 探测摘要窗口、覆盖 IP 自动健康检查（≤12 项 strict）、Toast 队列在渲染后 `defer_in` 弹出 |
+| `app/src/shell.rs` | 注册 `AcceleratorPage`（landing 页按需创建并缓存）；新增 `accelerator_page()` 访问器与渲染分支 |
+| `app/src/views/mod.rs` | 导出 `accelerator` 模块与 `AcceleratorPage` |
+| `app/src/ui_state.rs` | `UiState` 新增 `accelActiveGroups: Option<Vec<String>>`（替代 Vue `localStorage['accel.active_groups']`）；补 `save/load` 断言 |
+| `app/src/theme.rs` | **品牌主色修正**：`button_primary(_hover/_active)` 等语义 token 对齐 Vue `a-config-provider` 的 `colorPrimary`（#247bc7 / #5a9cd5）；实心按钮/标签前景统一白字（修复深色主题下 `Tag::success` 文字近黑、对比度极低） |
+| `app/src/assets.rs` | 图标集新增 `ChevronDown`（分组折叠箭头） |
+| `crates/watt-service/src/{accelerate,engine}.rs` | 转出 `AccelerateCatalog` / `AccelerateProject` / `AccelerateProjectGroup` 与 `ProbeSummary`，宿主无需直接依赖 `watt-cloud` / `watt-core` |
+| `app/src/views/accelerator.rs::tests` | 6 项单测：分组 Id/三态、搜索过滤保留命中子树、已勾选置顶（GitHub 固定第一）、探测主机解析（协议/通配符/端口/路径/回退）、探测结果格式化与健康判定、延迟配色阈值 |
+| `app/tests/pages.rs` | 新增 `accelerator_page_renders_and_interacts`：默认勾选回退、勾选联动（子项/父项整树）、全选/清空按钮点击、分组勾选、折叠持久化、检索自动展开与恢复、运行态注入（模式禁用、探测摘要进度/完成文案）、英文切换 |
+
+### 15.2 行为对齐与已知偏差
+
+- **模式分段**：用等宽 `Button` 组（选中 `.primary()` / 未选 `.ghost()`）实现 `a-segmented block`，未用 `TabBar::segmented`（其宽度随文案、非等分 block）。
+- **分组折叠**：自绘头部（复选框 / 折叠区 / 连通性测试按钮为同级子元素）而非 `Accordion`——组件库 `Checkbox` 的点击不 `stop_propagation`，放进 Accordion 标题会连带折叠/展开；自绘后点击互不干扰。
+- **勾选初始化**：与 Vue 一致——`enabled_accelerate_ids_initialized=true` 用持久化集合（含空集），首次运行回退云端 `defaultChecked`；每次勾选变更同步写 `ProxySettings.enabled_accelerate_ids` **并把初始化标记置 true**（避免后续保存设置把已初始化的标记写回 false，导致下次启动被默认值覆盖）。
+- **展开态持久化**：`UiState.json` 的 `accelActiveGroups`；检索时自动展开所有分组（可手动折叠），退出检索恢复检索前状态；检索中的折叠不落盘；默认展开条件 `show || 组内有勾选`。
+- **引擎启动**：`engine_start` 参数装配与 Vue `toggleEngine` 一致（HTTP 重定向端口 80、SOCKS5 可选、二级代理/DNS 原样、终端代理开关）；规则由 `accelerate_get_rules(勾选 Id)` 生成；启动失败落入 `Error` 状态并显示在状态行。
+- **探测摘要 / 健康检查**：运行态进入后开启 15s 轮询窗口（1s/次），拿到摘要即停；带覆盖 IP 的项目（≤12，strict）自动探测一次；分组「连通性测试」仅探测已勾选项、结果同 host 去重、全失败弹错误提示、无可测项弹警告并展开分组。
+- **提示**：`message.warning/error` 映射为 gpui-kit `Notification`，由页面状态队列在渲染后用 `defer_in` 弹出（异步回调无窗口上下文）；`a-alert` 映射为 `Alert::error`。
+- **设置保存保护**：设置读取失败时不写盘（`settings_loaded=false` 拒绝 `save_settings`），对齐 Vue `settings.save()` 的防覆盖保护；macOS 读取到 Hosts 时就地降级为 PAC。
+- 已知交互差异：`Checkbox` 带动项目名作为整体点击区（`label`），行其余空白区域不可点；Vue 整行 `<label>` 可点。项目行悬浮高亮已保留。
+
+### 15.3 验证
+
+| 检查 | 结果 |
+|------|------|
+| `cargo test -p watt-toolkit-gpui` | lib **18 passed**（新增 6 项加速页单测）；`tests/pages.rs` **2 passed**（新增加速页集成用例）；`tests/shell.rs` **1 passed** |
+| 真机运行（隔离数据目录 `%TEMP%\watt-gpui-m4b-data`，拷贝自真实数据，`WATT_GPUI_PAGE=accelerator`） | 真实云端目录加载成功：**78 项 / 已勾选 29 项**、GitHub 分组「14/14」置顶展示；截图核对：浅色中文、暗色英文（Cloud Tag 白字绿底对比正常）、滚动后 Steam 分组子项与后续分组；960×640 无溢出；主按钮/分段选中为品牌蓝 `#247bc7` |
+| `cargo clippy -p watt-toolkit-gpui --all-targets` | 0 告警 |
+| `cargo check --workspace` | 通过（仅仓库原有 unused dependency 提示） |
+| `cargo test -p watt-service` | 23 passed / 3 ignored（未受影响） |
+| 宿主机基线 | 截屏期间未启停引擎：无残留进程、`ProxyEnable=0`、hosts 无 `Steam++` 标记；临时数据/截图/脚本已清理 |
+
+### 15.4 M4 剩余
+
+1. **SettingsPage**：通用/代理/二级代理/DNS/证书/更新设置 6 组表单（含 DNS 有序列表与 DoH 探测、证书安装/卸载/生成/导出/诊断）；表单行封装可在该页沉淀到 `widgets/form.rs`。
+2. **IpPoolPage**：概览/内置池/社区 hosts/域名池表格 + 编辑弹层 + 删除/清空二次确认（`widgets::confirm`）。
+3. **Update 组件**（M5 前置或同步）：UpdateModal / Banner 待自研 updater 完成后接入。
