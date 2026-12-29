@@ -10231,10 +10231,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "watt-toolkit-app"
+name = "watt-service"
 version = "0.6.0"
 dependencies = [
  "chrono",
+ "futures",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "watt-cert",
+ "watt-cloud",
+ "watt-config",
+ "watt-core",
+ "watt-dns",
+]
+
+[[package]]
+name = "watt-toolkit-app"
+version = "0.6.0"
+dependencies = [
  "rustls",
  "serde",
  "serde_json",
@@ -10243,15 +10261,12 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
- "tokio",
  "tracing",
  "tracing-subscriber",
  "watt-cert",
- "watt-cloud",
  "watt-config",
  "watt-core",
- "watt-dns",
- "watt-hosts",
+ "watt-service",
 ]
 
 [[package]]

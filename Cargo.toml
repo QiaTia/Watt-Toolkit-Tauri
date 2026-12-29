@@ -9,6 +9,7 @@ members = [
     "crates/watt-dns",
     "crates/watt-config",
     "crates/watt-cloud",
+    "crates/watt-service",
     "src-tauri",
     "app",
 ]
@@ -61,6 +62,7 @@ watt-script = { path = "crates/watt-script" }
 watt-dns = { path = "crates/watt-dns" }
 watt-config = { path = "crates/watt-config" }
 watt-cloud = { path = "crates/watt-cloud" }
+watt-service = { path = "crates/watt-service" }
 
 [profile.release]
 lto = true

@@ -7,23 +7,15 @@
 //! - 主窗口关闭按钮仅隐藏窗口（见 `lib.rs` 的 `CloseRequested` 处理），
 //!   引擎服务继续在后台运行；仅菜单「退出」才真正结束进程并清理。
 //!
-//! # 启动参数来源
-//! 托盘「启动」不依赖前端，直接从持久化的 `ProxySettings` + 已勾选加速项目 Id
-//! 复刻前端 `toggleEngine` 的装配逻辑（见 `ui/src/views/AcceleratorPage.vue`），
-//! 保证托盘与面板启动的引擎配置一致。
+//! 加速启停（`toggle_accelerate` / 按设置启动）已下沉到 `watt_service::AppServices`，
+//! 托盘菜单文案由 `lib.rs` 的事件桥接按引擎状态统一刷新。
 
-use std::net::IpAddr;
 use std::sync::Arc;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager};
-use watt_cert::ca::CaCertificate;
-use watt_config::ProxyMode;
-use watt_core::engine::{EngineConfig, EngineState};
-use watt_dns::DnsConfig;
-
-use crate::AppState;
+use tauri::{AppHandle, Manager};
+use watt_service::AppServices;
 
 /// 菜单项 Id：启停切换
 const MENU_TOGGLE: &str = "tray-toggle-accelerate";
@@ -109,147 +101,15 @@ pub fn sync_tray_label(app: &AppHandle, running: bool) {
     }
 }
 
-/// 切换加速：运行中 → 停止；否则按保存的设置启动。完成后同步托盘文案并广播事件。
-pub async fn toggle_accelerate(app: AppHandle) {
-    let is_running = {
-        let state = app.state::<AppState>();
-        let engine = state.engine.lock().await;
-        matches!(engine.state(), EngineState::Running { .. })
-    };
-
-    let outcome = if is_running {
-        let state = app.state::<AppState>();
-        let mut engine = state.engine.lock().await;
-        match engine.stop().await {
-            Ok(_) => Ok::<EngineState, String>(engine.state()),
-            Err(e) => Err(e.to_string()),
-        }
-    } else {
-        start_engine_from_settings(&app).await
-    };
-
-    match outcome {
-        Ok(state) => {
-            let running = matches!(state, EngineState::Running { .. });
-            sync_tray_label(&app, running);
-            let _ = app.emit(ENGINE_STATE_EVENT, ());
-        }
-        Err(e) => {
-            tracing::error!("托盘切换加速失败: {e}");
-            sync_tray_label(&app, false);
-            let _ = app.emit(ENGINE_STATE_EVENT, ());
-        }
-    }
-}
-
-/// 从持久化设置 + 已勾选加速项目构建 `EngineConfig` 并启动引擎。
+/// 切换加速（托盘菜单）：运行中 → 停止；否则按保存的设置启动。
 ///
-/// 复刻前端 `toggleEngine` 的参数装配（模式、端口、二级代理、DNS、规则），
-/// 使托盘启动与面板启动完全一致。
-pub async fn start_engine_from_settings(app: &AppHandle) -> Result<EngineState, String> {
-    let state = app.state::<AppState>();
-
-    let settings = watt_config::settings::load_proxy_settings_in(&state.data_dir.join("Settings"))
-        .map_err(|e| e.to_string())?;
-
-    // 勾选项目 → 引擎规则（取本地缓存目录；缺失时以空规则启动）
-    let cache_dir = state.data_dir.join("Accelerate");
-    let rules = watt_cloud::load_cached(Some(&cache_dir))
-        .map(|catalog| {
-            catalog
-                .with_builtins()
-                .to_domain_rules(Some(&settings.enabled_accelerate_ids))
-        })
-        .unwrap_or_default();
-
-    let listen_ip: IpAddr = settings
-        .system_proxy_ip
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| "127.0.0.1".parse().unwrap());
-
-    let forward_proxy_port = if settings.system_proxy_port == 0 {
-        watt_config::constants::DEFAULT_HTTP_PROXY_PORT
-    } else {
-        settings.system_proxy_port
+/// 启停与事件广播由服务层完成；托盘文案由 `lib.rs` 的引擎状态桥接刷新。
+pub async fn toggle_accelerate(app: AppHandle) {
+    let services: Arc<AppServices> = {
+        let state = app.state::<Arc<AppServices>>();
+        state.inner().clone()
     };
-
-    let https_port = watt_config::constants::HTTPS_PORT;
-    let http_port = settings.enable_http_proxy_to_https.then_some(80);
-    // 托盘菜单没有「模式选择」入口：磁盘里若残留 Hosts（旧配置 / 从其他平台
-    // 迁移），当前权限又绑不了特权端口时降级为 PAC，而不是让用户只看到绑定失败。
-    let mut mode = settings.proxy_mode;
-    if mode == ProxyMode::Hosts
-        && watt_core::privileged::hosts_mode_block_reason(https_port, http_port).is_some()
-    {
-        tracing::warn!("托盘启动：当前权限无法使用 Hosts 模式，回退为 PAC 模式");
-        mode = ProxyMode::Pac;
+    if let Err(e) = services.toggle_accelerate().await {
+        tracing::error!("托盘切换加速失败: {e}");
     }
-
-    // 终端（CLI）接入面：托盘恢复加速时同样按设置注入（与 engine_start 一致）
-    let terminal_proxy = settings.terminal_proxy_enable.then(|| {
-        let ca_pem = CaCertificate::cert_path(&state.cert_dir());
-        watt_core::terminal_proxy::TerminalProxyPlan {
-            backup_path: state
-                .data_dir
-                .join("Settings")
-                .join("TerminalProxyEnv.backup.json"),
-            proxy_url: (!matches!(mode, ProxyMode::Hosts))
-                .then(|| watt_core::terminal_proxy::proxy_url(listen_ip, forward_proxy_port)),
-            no_proxy: watt_core::terminal_proxy::default_no_proxy(),
-            ca_pem: ca_pem.exists().then_some(ca_pem),
-        }
-    });
-
-    // 证书操作（UAC/钥匙串对话框）期间不启动引擎；锁顺序与命令层一致：cert → engine
-    let _cert_guard = state
-        .cert_lock
-        .try_lock()
-        .map_err(|_| "证书操作进行中，请稍后重试".to_string())?;
-    let mut engine = state.engine.lock().await;
-    let ca: Arc<CaCertificate> = state.ca.read().await.clone();
-
-    let config = EngineConfig {
-        mode,
-        listen_ip,
-        https_port,
-        http_port,
-        forward_proxy_port,
-        socks5_port: if settings.socks5_proxy_enable {
-            Some(if settings.socks5_proxy_port == 0 {
-                watt_config::constants::DEFAULT_SOCKS5_PROXY_PORT
-            } else {
-                settings.socks5_proxy_port
-            })
-        } else {
-            None
-        },
-        enable_http_to_https: settings.enable_http_proxy_to_https,
-        only_enable_proxy_script: false,
-        is_only_work_steam_browser: false,
-        two_level_agent: settings.two_level_agent,
-        dns: DnsConfig {
-            resolver_servers: watt_dns::parse_server_list(&settings.dns.resolver_servers),
-            master_dns: settings.dns.master_dns,
-            use_doh: settings.dns.use_doh,
-            custom_doh_address: settings.dns.custom_doh_address,
-            before_dns_check: settings.dns.before_dns_check,
-            prefer_public_dns: false,
-            strict: false,
-        },
-        server_side_proxy_token: None,
-        rules,
-        scripts: Vec::new(),
-        ca,
-        hosts_path: None,
-        // 托盘启动沿用 P2 默认关（不落盘、不裁剪）；如需开启经 engine_start 参数
-        probe_cache_path: None,
-        probe_cache_persist: false,
-        probe_top_k: None,
-        terminal_proxy,
-    };
-
-    engine.start(config).await.map_err(|e| e.to_string())?;
-    Ok(engine.state())
 }

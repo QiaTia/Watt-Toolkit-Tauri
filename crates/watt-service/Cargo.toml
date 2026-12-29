@@ -1,0 +1,23 @@
+[package]
+name = "watt-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Watt Toolkit 应用服务层（host-independent，供 Tauri 壳 / GPUI 壳共用）"
+
+[dependencies]
+tokio = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+chrono = { workspace = true }
+url = "2"
+
+watt-core = { workspace = true }
+watt-cert = { workspace = true }
+watt-config = { workspace = true }
+watt-cloud = { workspace = true }
+watt-dns = { workspace = true }

@@ -366,3 +366,38 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 3. 托盘「网络加速 - 启动/停止」目前是占位文案切换；M2 接入 `watt-service` 的真实引擎启停与退出清理。
 4. macOS 侧单实例/隐藏尚未实现（`single_instance.rs` 非 Windows 分支为占位 `true`）。
 5. 新增 `app/` crate：`watt-toolkit-gpui`，已加入 workspace members；尚未接入打包/发布流水线（M5）。
+
+---
+
+## 十一、M1 执行记录（2026-12-29，`feat/gpui` 分支）
+
+### 11.1 产出
+
+| 项 | 结果 |
+|----|------|
+| 新增 `crates/watt-service` | **2,727 行**（含迁移的 `runtime_log.rs` 305 行、`migrate.rs` 130 行、原命令层测试与新增事件/更新校验测试） |
+| `src-tauri/src` 壳层 | 3,206 → **950 行**（-70%）；`commands/*` 变为 1–3 行/命令的薄委托 |
+| 命令注册表 | `generate_handler!` 仍为 **44 条**，命令名 / 参数名 / 返回 DTO / serde 字段名全部不变 |
+| 测试 | `watt-service` 23 passed / 3 ignored（网络类）；`cargo test --workspace` 全绿 |
+| 检查 | `cargo clippy -p watt-service -p watt-toolkit-app --all-targets` 0 新告警；`cargo build -p watt-toolkit-app` 链接成功；`cargo check -p watt-toolkit-gpui` 通过 |
+
+### 11.2 结构
+
+- `AppServices`（`state.rs`）：原 `AppState` 全部字段 + `EventBus`；新增 `AppServices::bootstrap(data_dir)`（建目录 → 注入系统代理快照路径 → 首启迁移 → IP 池热加载 → CA 加载/生成 → 上次残留清理 → 终端代理残留清理）与 `shutdown_engine()`（引擎 `shutdown` + 终端代理还原 + 事件广播）。
+- 41 条命令逻辑下沉为 `AppServices` 方法或 `watt_service::*` 模块函数（`engine`/`cert`/`settings`/`community_hosts`/`accelerate`/`ip_pool`/`logs`/`update`）。
+- 托盘逻辑下沉：`AppServices::toggle_accelerate()` / `start_engine_from_settings()`（原 `src-tauri/src/tray.rs` 中约 120 行配置装配）。
+- 事件：`EventBus` 用 `tokio::sync::watch` 广播引擎状态（修订号计数）与更新进度；Tauri 壳 `spawn_event_bridges` 转发为 `watt://engine-state-changed` / `watt://update-progress`，引擎状态变更时统一查询最新状态刷新托盘文案（`sync_tray_label`）。
+- 更新安装进度（下载中 100ms 节流 / 进入安装）改为 `events.notify_update_progress(UpdateProgress { .. })`，事件载荷 JSON 与原 `UpdateProgressDto` 一致。
+
+### 11.3 仍在 Tauri 壳的 3 条命令（有意保留，非遗漏）
+
+| 命令 | 原因 | 计划 |
+|------|------|------|
+| `update_check` / `update_install` | 依赖 `tauri-plugin-updater`（minisign 校验、多源回退、平台安装） | M5 自研 updater 时整体下沉 `watt-service::update`（`parse_endpoint` / `UpdateInfoDto` / 设置读写已先下沉） |
+| `open_external` | 依赖 `tauri-plugin-opener` | URL 白名单校验已下沉 `watt_service::update::validate_external_url`；GPUI 侧用 `open` crate |
+
+### 11.4 待人工验证 / 遗留
+
+1. **Tauri 版手工冒烟**：`watt-toolkit-app` 二进制内嵌 `requireAdministrator` 清单，本次只验证了编译/链接与全量单测，未启动真实窗口；建议发布前用管理员终端跑一轮「启停引擎 / 托盘启停 / 设置保存 / 证书状态 / 更新检查」确认无回归。
+2. M1 改动与 M0 的 `app/` 无耦合：如需按计划独立合入 `main`，可将 M1 提交 cherry-pick 到 `main`（仅 `Cargo.toml` members 列表有 `"app"` 一行差异）。
+3. GPUI 壳接入 `watt-service` 属于 M2：需为 GPUI 侧提供 tokio 运行时桥接（`AppServices` 全异步），并在事件桥接里同步托盘文案与 `cx.notify()`。
