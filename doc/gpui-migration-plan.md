@@ -328,3 +328,41 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 - D3 更新：自研 minisign 并保持 `latest.json` 契约兼容
 - D4 i18n：采用现成 crate（如 `rust-i18n`）
 - D5 旧 `ui/`：切换发布确认后删除（不长期保留）
+
+---
+
+## 十、M0 执行记录（2026-12-29，`feat/gpui`）
+
+### 10.1 依赖与构建
+
+| 项 | 结果 |
+|----|------|
+| `gpui-kit` | 锁定 `~1.2`（实测 1.2.0），`default-features = false, features = ["gpui-pre", "component", "assets"]`；解析到官方 `gpui 0.3.0` |
+| `cargo tree -p watt-toolkit-gpui -d` | **无重复 gpui/gpui-kit**（仅 windows-sys 多版本，为项目原有） |
+| `cargo check -p watt-toolkit-gpui` | 通过；首次解析索引约 20 分钟（crates.io 稀疏索引慢），二次构建 67s，增量 `cargo check` <1s |
+| `cargo check --workspace` | 通过（仅仓库原有 warning，如未使用的 workspace 依赖 `async-trait`、`watt-script` 未用 `thiserror`） |
+| 本机工具链 | rustc/cargo 1.100.1，Windows x64 MSVC |
+
+### 10.2 托盘选型结论（D1 验证）
+
+- `gpui-tray 0.3.0` **不可用**：其 `gpui-kit` feature 依赖 `gpui-pre 0.3.4`（gpui 快照 crate），`gpui` feature 依赖 `gpui 0.2.2`；与 gpui-kit 1.2 使用的官方 `gpui 0.3.0` 为不同 crate，`App`/`MenuItem` 类型不互通。
+- 落地替代：**`tray-icon 0.25` + `muda`（Tauri 托盘同源社区库）**，菜单/事件经 crossbeam 通道在 GPUI 主线程 80ms 轮询处理；图标复用 `src-tauri/icons/32x32.png`。
+- 已实测：启动日志 `[tray] 已创建（M0 PoC）`，进程稳定；左键唤起/右键菜单文案切换需**人工点击托盘图标**确认（M0 遗留人工项）。
+
+### 10.3 运行时验证（Windows 真机，debug 构建）
+
+| 验证项 | 结果 |
+|--------|------|
+| 窗口 | 客户区 **960×640**（外框 976×679），`WS_THICKFRAME=false`（不可缩放），居中打开 |
+| 关闭到托盘 | 发送 `WM_CLOSE` → 窗口不可见（`IsWindowVisible=false`）、进程存活；实现为 Win32 `ShowWindow(SW_HIDE)`，找不到 HWND 时回退 `window.minimize_window()` |
+| 单实例 | 命名互斥 `Local\net.steampp.watttoolkit.gpui`；二次启动 0.03s 退出（退出码 0）、进程数保持 1，并把已隐藏的主窗口重新显示（`IsWindowVisible=true`） |
+| 内存 | debug 构建工作集约 106 MB（release 基线待测） |
+| 组件冒烟页 | Sidebar（6 导航项 + 激活态）/ Input / Select（主题切换）/ Switch / AlertDialog 二次确认 / DataTable（4 列 3 行）全部编译通过并完成首帧渲染（窗口可见） |
+
+### 10.4 待人工验证 / 遗留
+
+1. **中文 IME 组字、托盘交互（左键唤起、右键菜单项、菜单「退出」）**：需人工在桌面操作确认（代码路径已就绪）。
+2. **GPUI 0.3 无公开 `Window::hide()`**：当前用 Win32 `SW_HIDE` 兜底（按标题查 HWND）；M2 改自建隐藏消息窗口 / 命名管道，解除与窗口标题耦合，并补 macOS 单实例与隐藏。
+3. 托盘「网络加速 - 启动/停止」目前是占位文案切换；M2 接入 `watt-service` 的真实引擎启停与退出清理。
+4. macOS 侧单实例/隐藏尚未实现（`single_instance.rs` 非 Windows 分支为占位 `true`）。
+5. 新增 `app/` crate：`watt-toolkit-gpui`，已加入 workspace members；尚未接入打包/发布流水线（M5）。

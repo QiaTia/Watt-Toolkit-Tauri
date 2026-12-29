@@ -1,0 +1,27 @@
+[package]
+name = "watt-toolkit-gpui"
+version.workspace = true
+description = "Watt Toolkit（GPUI 原生壳，M0 切片）"
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "watt-toolkit-gpui"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+# 组件库按 M0 决策锁定 1.x；默认后端为官方独立 GPUI 0.3.0
+gpui-kit = { version = "~1.2", default-features = false, features = ["gpui-pre", "component", "assets"] }
+# 托盘（M0 验证：gpui-tray 绑定 gpui-pre 快照、与 gpui-kit 1.2 不兼容，改走 tray-icon + muda）
+tray-icon = "0.25"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

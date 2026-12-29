@@ -10,6 +10,7 @@ members = [
     "crates/watt-config",
     "crates/watt-cloud",
     "src-tauri",
+    "app",
 ]
 
 [workspace.package]
