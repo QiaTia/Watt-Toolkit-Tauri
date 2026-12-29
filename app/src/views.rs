@@ -15,6 +15,7 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, IndexPath, Sizable as _, Theme, ThemeMode, WindowExt as _,
 };
 use gpui_kit::*;
+use watt_service::engine::EngineStateDto;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Nav {
@@ -142,6 +143,8 @@ pub struct RootView {
     theme_select: Entity<SelectState<Vec<String>>>,
     table: Entity<TableState<PoolTable>>,
     auto_start: bool,
+    /// 真实引擎运行态（由 watt-service 事件总线驱动，托盘/面板共用一个引擎）
+    engine_running: bool,
     _theme_sub: Subscription,
 }
 
@@ -183,6 +186,29 @@ impl RootView {
             },
         );
 
+        // 订阅服务层引擎状态变更（启动/停止完成、托盘切换等），保持面板与真实状态一致
+        let services = crate::services::services();
+        let mut engine_rx = services.events.subscribe_engine_state();
+        let engine_running = crate::services::is_engine_running();
+        cx.spawn(async move |this, cx| {
+            while engine_rx.changed().await.is_ok() {
+                let running = matches!(
+                    services.engine_get_state().await,
+                    Ok(EngineStateDto::Running { .. })
+                );
+                let updated = this.update(cx, |this, cx| {
+                    if this.engine_running != running {
+                        this.engine_running = running;
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         Self {
             active: Nav::Pool,
             collapsed: false,
@@ -190,6 +216,7 @@ impl RootView {
             theme_select,
             table,
             auto_start: false,
+            engine_running,
             _theme_sub,
         }
     }
@@ -211,7 +238,11 @@ impl Render for RootView {
                             .p_3()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("引擎：未启动（M0 占位）"),
+                            .child(if self.engine_running {
+                                "引擎：运行中"
+                            } else {
+                                "引擎：未启动"
+                            }),
                     )
                     .child(
                         SidebarGroup::new("导航").child(SidebarMenu::new().children(
@@ -279,6 +310,18 @@ impl Render for RootView {
                                         Theme::change(next, None, cx);
                                         cx.notify();
                                     })),
+                            )
+                            .child(
+                                Button::new("engine-toggle")
+                                    .label(if self.engine_running {
+                                        "停止加速"
+                                    } else {
+                                        "启动加速"
+                                    })
+                                    .on_click(cx.listener(|_this, _, _, cx| {
+                                        crate::services::toggle_accelerate();
+                                        cx.notify();
+                                    })),
                             ),
                     )
                     .child(
@@ -291,7 +334,9 @@ impl Render for RootView {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("M0 冒烟：Sidebar / Input(IME) / Select / Switch / AlertDialog / DataTable"),
+                            .child(
+                                "M2 冒烟：Sidebar / Input(IME) / Select / Switch / AlertDialog / DataTable / 引擎启停",
+                            ),
                     ),
             )
     }

@@ -1,4 +1,4 @@
-//! 系统托盘（M0 PoC）：`tray-icon` 0.25 + `muda` 菜单。
+//! 系统托盘（M2）：`tray-icon` 0.25 + `muda` 菜单。
 //!
 //! 选型说明：`gpui-tray 0.3` 的 `gpui-kit` 后端绑定 `gpui-pre 0.3.4` 快照类型，与 gpui-kit 1.2
 //! 使用的官方 `gpui 0.3.0`（crate 名与类型均不同）无法共享 `App`，因此改用与事件循环无关的
@@ -6,7 +6,11 @@
 //!
 //! 交互约定与 Tauri 版 `src-tauri/src/tray.rs` 对齐：
 //! - 左键单击 → 显示 / 聚焦主窗口；
-//! - 右键菜单 → 「网络加速 - 启动/停止」（M0 为占位文案切换）、「打开主面板」、「退出」。
+//! - 右键菜单 → 「网络加速 - 启动/停止」（真实启停，经 `services::toggle_accelerate`）、
+//!   「打开主面板」、「退出」（退出后由 `main` 执行引擎 shutdown + 终端代理还原）。
+//!
+//! 菜单文案由本模块在主线程轮询 `services::is_engine_running()` 同步（`muda::MenuItem` 为
+//! `Rc` 内部可变，不可跨线程），引擎状态变更由 `services` 的 tokio 桥接写入原子量。
 
 use std::time::Duration;
 
@@ -21,14 +25,23 @@ const MENU_QUIT: &str = "watt-quit";
 /// 复用现有应用图标（32×32 PNG）
 const ICON_PNG: &[u8] = include_bytes!("../../src-tauri/icons/32x32.png");
 
+fn toggle_label(running: bool) -> &'static str {
+    if running {
+        "网络加速 - 停止"
+    } else {
+        "网络加速 - 启动"
+    }
+}
+
 pub fn init(cx: &mut App) {
     if let Err(e) = build(cx) {
-        eprintln!("[tray] 初始化失败: {e}");
+        tracing::error!("托盘初始化失败: {e}");
     }
 }
 
 fn build(cx: &mut App) -> Result<(), String> {
-    let toggle = MenuItem::with_id(MENU_TOGGLE, "网络加速 - 启动", true, None);
+    let running = crate::services::is_engine_running();
+    let toggle = MenuItem::with_id(MENU_TOGGLE, toggle_label(running), true, None);
     let open = MenuItem::with_id(MENU_OPEN, "打开主面板", true, None);
     let quit = MenuItem::with_id(MENU_QUIT, "退出", true, None);
     let sep1 = PredefinedMenuItem::separator();
@@ -49,44 +62,44 @@ fn build(cx: &mut App) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
 
-    eprintln!("[tray] 已创建（M0 PoC）");
+    tracing::info!("托盘已创建");
 
-    // 在 GPUI 主线程轮询托盘/菜单事件；`_tray` 移入任务保持存活
+    // 在 GPUI 主线程轮询托盘/菜单事件；`_tray` 移入任务保持存活（任务结束即移除托盘图标）
     cx.spawn(async move |cx| {
         let _tray: TrayIcon = tray;
         let toggle = toggle;
-        let mut running = false;
+        let mut shown_running = running;
 
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(80))
                 .await;
 
+            // 引擎状态文案同步（services 事件桥接更新原子量，此处只做 UI 反映）
+            let running = crate::services::is_engine_running();
+            if running != shown_running {
+                toggle.set_text(toggle_label(running));
+                shown_running = running;
+            }
+
             while let Ok(event) = MenuEvent::receiver().try_recv() {
                 match event.id().as_ref() {
                     MENU_TOGGLE => {
-                        running = !running;
-                        let text = if running {
-                            "网络加速 - 停止"
-                        } else {
-                            "网络加速 - 启动"
-                        };
-                        let _ = toggle.set_text(text);
-                        eprintln!(
-                            "[tray] 切换加速 → {}（占位，M2 接入 watt-service）",
-                            if running { "停止" } else { "启动" }
-                        );
+                        tracing::info!("托盘：切换加速");
+                        crate::services::toggle_accelerate();
                     }
                     MENU_OPEN => {
                         crate::single_instance::focus_main_window();
                     }
                     MENU_QUIT => {
-                        eprintln!("[tray] 退出（M2 在此执行引擎 shutdown + 终端代理还原）");
+                        tracing::info!("托盘：退出（随后执行引擎 shutdown + 终端代理还原）");
+                        // 先请求退出事件循环，返回后 `_tray` 析构移除托盘图标；
+                        // `main` 在事件循环退出后调用 services::shutdown()。
                         cx.update(|cx| cx.quit());
                         return;
                     }
                     other => {
-                        eprintln!("[tray] 未处理菜单项: {other}");
+                        tracing::warn!("未处理托盘菜单项: {other}");
                     }
                 }
             }

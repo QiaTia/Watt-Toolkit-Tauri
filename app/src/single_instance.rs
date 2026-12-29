@@ -1,10 +1,14 @@
-//! 单实例与主窗口显隐（M0 PoC）。
+//! 单实例与主窗口显隐（M2）：命名互斥 + 隐藏 IPC 窗口，不再依赖窗口标题查找。
 //!
-//! Windows：命名互斥体 `Local\net.steampp.watttoolkit.gpui` + `FindWindowW` 按标题定位主窗口。
-//! 第二个实例启动时唤起已运行实例的主窗口并返回 `false`，调用方直接退出。
+//! Windows 实现：
+//! - 互斥体 `Local\net.steampp.watttoolkit.gpui` 判断是否已有实例；
+//! - 首个实例创建一个隐藏的顶层窗口（类名 `WattToolkit.GpuiHost`，`WS_EX_TOOLWINDOW`
+//!   不进任务栏/Alt-Tab），用于接收第二个实例发来的 `WM_APP+1`（唤起主窗口）；
+//! - 主窗口 HWND 由 `RootView` 创建时经 `raw_window_handle` 记录（[`record_main_window`]），
+//!   隐藏（关闭按钮 → 驻留托盘）/ 还原（托盘左键、单实例唤起）均直接对该 HWND 操作，
+//!   彻底规避按标题 `FindWindowW` 的耦合。
 //!
-//! 注意：按标题查找是 M0 的权宜方案（要求主窗口标题固定为 [`MAIN_WINDOW_TITLE`]）；
-//! M2 换成自建隐藏消息窗口 / 命名管道，彻底与窗口标题解耦。
+//! macOS 单实例与隐藏留待 macOS 真机阶段（当前规划仅 Windows 全量验收）。
 
 /// 主窗口标题（与 `main.rs` 的 `TitlebarOptions.title` 保持一致）
 pub const MAIN_WINDOW_TITLE: &str = "Watt Toolkit";
@@ -12,18 +16,94 @@ pub const MAIN_WINDOW_TITLE: &str = "Watt Toolkit";
 #[cfg(windows)]
 mod imp {
     use super::MAIN_WINDOW_TITLE;
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::OnceLock;
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
+        CreateWindowExW, DefWindowProcW, FindWindowW, PostMessageW, RegisterClassW,
+        SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW, WM_APP, WNDCLASSW,
+        WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
+    /// 隐藏 IPC 窗口类名（跨进程约定，第二实例按类名查找）
+    const IPC_CLASS: &str = "WattToolkit.GpuiHost";
+    /// 第二实例 → 第一实例：显示/还原主窗口
+    const WM_SHOW_MAIN: u32 = WM_APP + 1;
+
+    /// 主窗口 HWND（0 = 尚未创建/记录）
+    static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
     /// 进程生命周期内持有互斥体句柄（不 CloseHandle，进程退出自动释放）
     static MUTEX: OnceLock<usize> = OnceLock::new();
+    /// 隐藏 IPC 窗口 HWND（保持存活即可，消息由窗口过程处理）
+    static IPC_HWND: AtomicIsize = AtomicIsize::new(0);
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe extern "system" fn ipc_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_SHOW_MAIN {
+            focus_main_window();
+            return 0;
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    /// 创建隐藏 IPC 窗口（仅首个实例调用；失败不阻塞启动）
+    fn create_ipc_window() {
+        let class = wide(IPC_CLASS);
+        let title = wide(MAIN_WINDOW_TITLE);
+        unsafe {
+            let hinstance = GetModuleHandleW(std::ptr::null());
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(ipc_wndproc),
+                hInstance: hinstance,
+                lpszClassName: class.as_ptr(),
+                ..std::mem::zeroed()
+            };
+            // 注册失败（例如类已存在）仍继续尝试创建
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinstance,
+                std::ptr::null(),
+            );
+            if hwnd.is_null() {
+                eprintln!("[single-instance] 创建隐藏 IPC 窗口失败");
+            } else {
+                IPC_HWND.store(hwnd as isize, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// 向已运行的第一个实例发送「显示主窗口」消息。
+    fn notify_existing_instance() -> bool {
+        let class = wide(IPC_CLASS);
+        unsafe {
+            let hwnd = FindWindowW(class.as_ptr(), std::ptr::null());
+            if hwnd.is_null() {
+                return false;
+            }
+            PostMessageW(hwnd, WM_SHOW_MAIN, 0, 0) != 0
+        }
     }
 
     /// 首次实例返回 `true`；若已有实例则唤起其主窗口并返回 `false`。
@@ -38,21 +118,34 @@ mod imp {
             let already_exists = GetLastError() == ERROR_ALREADY_EXISTS;
             let _ = MUTEX.set(handle as usize);
             if already_exists {
-                focus_main_window();
+                // 优先经隐藏 IPC 窗口唤起；IPC 窗口尚未就绪时退回按标题查找
+                if !notify_existing_instance() {
+                    focus_main_window();
+                }
                 return false;
             }
-            true
         }
+        create_ipc_window();
+        true
     }
 
-    fn find_main_hwnd() -> Option<isize> {
+    fn find_main_hwnd() -> Option<HWND> {
+        let recorded = MAIN_HWND.load(Ordering::SeqCst);
+        if recorded != 0 {
+            return Some(recorded as HWND);
+        }
+        // 兜底：主窗口尚未记录（极早唤起）时按标题查找
         let title = wide(MAIN_WINDOW_TITLE);
-        unsafe {
-            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-            if hwnd.is_null() {
-                None
-            } else {
-                Some(hwnd as isize)
+        let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+        if hwnd.is_null() { None } else { Some(hwnd) }
+    }
+
+    /// 记录 GPUI 主窗口原生句柄（`RootView::new` 中调用一次）
+    pub fn record_main_window(window: &gpui_kit::Window) {
+        // `Window::window_handle()` 是 GPUI 自身的 AnyWindowHandle，原生句柄走 trait 方法
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                MAIN_HWND.store(h.hwnd.get(), Ordering::SeqCst);
             }
         }
     }
@@ -62,9 +155,9 @@ mod imp {
         match find_main_hwnd() {
             Some(hwnd) => {
                 unsafe {
-                    ShowWindow(hwnd as _, SW_SHOW);
-                    ShowWindow(hwnd as _, SW_RESTORE);
-                    SetForegroundWindow(hwnd as _);
+                    ShowWindow(hwnd, SW_SHOW);
+                    ShowWindow(hwnd, SW_RESTORE);
+                    SetForegroundWindow(hwnd);
                 }
                 true
             }
@@ -72,12 +165,12 @@ mod imp {
         }
     }
 
-    /// 隐藏主窗口（关闭按钮 → 驻留托盘）。返回是否成功找到并隐藏了窗口。
+    /// 隐藏主窗口（关闭按钮 → 驻留托盘）。返回是否找到并隐藏了窗口。
     pub fn hide_main_window() -> bool {
         match find_main_hwnd() {
             Some(hwnd) => {
                 unsafe {
-                    ShowWindow(hwnd as _, SW_HIDE);
+                    ShowWindow(hwnd, SW_HIDE);
                 }
                 true
             }
@@ -86,13 +179,14 @@ mod imp {
     }
 }
 
-// macOS / Linux：M0 切片仅验证 Windows，先占位（不跨进程互斥）。
-// M2 补 macOS：flock 锁文件 + `open -a` / NSRunningApplication 唤起。
 #[cfg(not(windows))]
 mod imp {
+    /// macOS / Linux：当前规划仅 Windows 全量验收，先占位（不跨进程互斥）
     pub fn acquire_or_focus_existing() -> bool {
         true
     }
+
+    pub fn record_main_window(_window: &gpui_kit::Window) {}
 
     pub fn focus_main_window() -> bool {
         false
@@ -103,4 +197,6 @@ mod imp {
     }
 }
 
-pub use imp::{acquire_or_focus_existing, focus_main_window, hide_main_window};
+pub use imp::{
+    acquire_or_focus_existing, focus_main_window, hide_main_window, record_main_window,
+};

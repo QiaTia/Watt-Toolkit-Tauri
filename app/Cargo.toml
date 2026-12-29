@@ -1,7 +1,7 @@
 [package]
 name = "watt-toolkit-gpui"
 version.workspace = true
-description = "Watt Toolkit（GPUI 原生壳，M0 切片）"
+description = "Watt Toolkit（GPUI 原生壳，M2 宿主保活）"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
@@ -17,11 +17,23 @@ gpui-kit = { version = "~1.2", default-features = false, features = ["gpui-pre",
 # 托盘（M0 验证：gpui-tray 绑定 gpui-pre 快照、与 gpui-kit 1.2 不兼容，改走 tray-icon + muda）
 tray-icon = "0.25"
 image = { version = "0.25", default-features = false, features = ["png"] }
+# 宿主服务：与 Tauri 壳共用 watt-service（bootstrap / 引擎启停 / 退出清理 / 事件总线）
+watt-service = { workspace = true }
+watt-config = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+rustls = { workspace = true }
+dirs = "6"
+# 取原生 HWND（Window 实现 raw_window_handle::HasWindowHandle）
+raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }

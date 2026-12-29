@@ -401,3 +401,39 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 1. **Tauri 版手工冒烟**：`watt-toolkit-app` 二进制内嵌 `requireAdministrator` 清单，本次只验证了编译/链接与全量单测，未启动真实窗口；建议发布前用管理员终端跑一轮「启停引擎 / 托盘启停 / 设置保存 / 证书状态 / 更新检查」确认无回归。
 2. M1 改动与 M0 的 `app/` 无耦合：如需按计划独立合入 `main`，可将 M1 提交 cherry-pick 到 `main`（仅 `Cargo.toml` members 列表有 `"app"` 一行差异）。
 3. GPUI 壳接入 `watt-service` 属于 M2：需为 GPUI 侧提供 tokio 运行时桥接（`AppServices` 全异步），并在事件桥接里同步托盘文案与 `cx.notify()`。
+
+---
+
+## 十二、M2 执行记录（2026-12-29，`feat/gpui` 分支）
+
+### 12.1 产出
+
+| 文件 | 职责 |
+|------|------|
+| `app/src/services.rs`（新增） | 宿主装配：日志（tracing + `RuntimeLogLayer` 环形缓冲）、rustls provider、`WATT_DATA_DIR` 覆写、tokio 多线程运行时、`AppServices::bootstrap`、社区 hosts 刷新循环、引擎状态事件桥接（`ENGINE_RUNNING` 原子量）、`toggle_accelerate()`（防重入 `TOGGLE_BUSY`）、`shutdown()`（`block_on(shutdown_engine)`） |
+| `app/src/main.rs` | 启动序列：单实例 → `services::init` → GPUI 窗口（记录 HWND）→ 托盘 → 退出后 `services::shutdown()`；debug 构建含 `WATT_GPUI_SMOKE=start/start-quit` 冒烟钩子 |
+| `app/src/single_instance.rs` | 隐藏 IPC 窗口（类名 `WattToolkit.GpuiHost`，`WS_EX_TOOLWINDOW`，不进任务栏/Alt-Tab）；第二实例 `PostMessage(WM_APP+1)` 唤起主窗口；主窗口 HWND 经 `raw_window_handle::HasWindowHandle` 记录，隐藏/还原/置顶直接操作 HWND，不再按标题查窗 |
+| `app/src/tray.rs` | 菜单项接入真实 `toggle_accelerate()`；主线程 80ms 轮询同步「网络加速 - 启动/停止」文案；「退出」→ `cx.quit()` → `main` 退出清理；退出时 `_tray` 析构移除托盘图标 |
+| `app/src/views.rs` | 侧栏底部显示真实引擎状态（`引擎：运行中 / 未启动`）；新增「启动/停止加速」按钮；订阅 `services.events.subscribe_engine_state()` 刷新 |
+
+### 12.2 数据目录约定
+
+- 解析顺序：`WATT_DATA_DIR` 环境变量（测试/诊断用）→ `dirs::data_dir()/net.steampp.watttoolkit`（与 Tauri v2 `app_data_dir` 同路径）→ `watt_config::settings::app_data_dir()` 兜底。已确认本机 Tauri 版数据位于 `%APPDATA%\net.steampp.watttoolkit`，升级迁移不丢设置/证书/IP 池。
+
+### 12.3 运行时验证（Windows 真机，debug 构建，隔离数据目录 `WATT_DATA_DIR=%TEMP%\watt-gpui-m2-data` 拷贝自真实数据）
+
+| # | 场景 | 结果 |
+|---|------|------|
+| A | 启动 → 自动切换加速（System 模式，26501）→ 1.5s 后 `cx.quit()` 正常退出 | 引擎进入 `Running`；注册表 `ProxyEnable=1 / ProxyServer=127.0.0.1:26501`；终端代理注入 9 个变量；退出后 `ProxyEnable=0 / ProxyServer=127.0.0.1:9000`（基线）还原、终端代理环境变量还原、无残留备份文件、26501 端口关闭、退出码 0 |
+| B | 运行中 `taskkill /F` → 残留代理（ProxyEnable=1、HTTP_PROXY 等仍在、备份文件存在）→ 重新启动 | 启动日志：`启动清理残留代理状态: system_proxy(127.0.0.1:26501)`、`已还原上次残留的终端代理环境变量`；注册表恢复基线、环境变量清空、备份文件删除、进程正常存活 |
+| C | 关闭主窗口（`WM_CLOSE`）→ 再启动第二个实例（连续两次） | 隐藏 IPC 窗口存在且 `IsWindowVisible=false`、`WS_EX_TOOLWINDOW=true`；`WM_CLOSE` 后主窗口不可见且进程存活；第二实例 **0.01s 退出**、进程数保持 1，主窗口恢复可见（重复两次均通过） |
+
+验证后本机基线已确认还原：无 `watt-toolkit-gpui` 残留进程、hosts 无 `Steam++` 标记、`ProxyEnable=0 / ProxyServer=127.0.0.1:9000`。
+
+### 12.4 待人工验证 / 遗留
+
+1. **托盘真实点击**：右键菜单「网络加速 - 启动/停止」、左键唤起、菜单「退出」（自动化已验证同一 `toggle_accelerate` / `focus_main_window` / `cx.quit()` 代码路径，托盘鼠标交互仍需人工点一次）。
+2. **中文 IME 组字**（M0 遗留项）仍需人工在输入框确认。
+3. 退出清理 `shutdown_engine` 在 System 模式下约耗时 5s（引擎优雅关停）；与 Tauri 版 `RunEvent::Exit` 同路径。当前托盘图标随 `cx.quit()` 立即移除，进程在后台完成清理后退出。
+4. macOS 单实例/隐藏仍为占位（当前规划 Windows 全量验收）；`smoke` 钩子仅 debug 构建包含（`#[cfg(debug_assertions)]` + 环境变量门控）。
+5. M2 未改动 `src-tauri` 与 `watt-service`（仅 app crate 与文档）；`cargo test -p watt-service` 仍为 23 passed / 3 ignored，clippy 对 app 无新告警。

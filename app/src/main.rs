@@ -1,5 +1,8 @@
-//! Watt Toolkit GPUI 壳 M0 切片：单实例 + 托盘 + 960×640 固定窗口 + 组件冒烟页。
+//! Watt Toolkit GPUI 原生壳（M2 宿主保活）：
+//! 单实例（隐藏 IPC 窗口）→ 服务装配（日志 / tokio / bootstrap / 后台任务）→ 960×640 固定窗口
+//! → 托盘 → 退出清理（引擎 shutdown + 终端代理还原）。
 
+mod services;
 mod single_instance;
 mod tray;
 mod views;
@@ -7,8 +10,16 @@ mod views;
 use gpui_kit::*;
 
 fn main() {
-    // 单实例：第二个进程唤起已有主窗口后直接退出
+    // 单实例：第二个进程经隐藏 IPC 窗口唤起已有主窗口后直接退出
     if !single_instance::acquire_or_focus_existing() {
+        return;
+    }
+
+    // 服务装配：日志（runtime_log 环形缓冲）→ tokio 运行时 → AppServices::bootstrap
+    // （首启迁移 / IP 池 / CA / 上次残留清理）→ 社区 hosts 循环 + 引擎状态桥接
+    if let Err(e) = services::init() {
+        tracing::error!("启动失败: {e}");
+        eprintln!("Watt Toolkit 启动失败: {e}");
         return;
     }
 
@@ -29,10 +40,57 @@ fn main() {
             };
 
             gpui_kit::open_window(options, cx, |window, cx| {
+                // 记录主窗口原生 HWND：关闭隐藏 / 托盘唤起 / 单实例唤起都直接操作它
+                single_instance::record_main_window(window);
                 cx.new(|cx| views::RootView::new(window, cx))
             })
             .detach_and_log_err(cx);
 
             tray::init(cx);
+
+            #[cfg(debug_assertions)]
+            smoke::arm(cx);
         });
+
+    // GPUI 事件循环退出（托盘「退出」/ cx.quit）：执行引擎 shutdown + 终端代理还原。
+    // 强杀路径由下次启动的 bootstrap（cleanup_orphans + 终端代理还原）兜底。
+    services::shutdown();
+}
+
+/// 调试构建的冒烟钩子（`WATT_GPUI_SMOKE=start` / `start-quit`），用于 M2 真机验证：
+/// 启动 1.5s 后触发一次加速启停；`start-quit` 在引擎进入运行态 1.5s 后正常退出
+/// （走 `cx.quit()` → `services::shutdown()` 完整清理链路）。release 构建不包含此代码。
+#[cfg(debug_assertions)]
+mod smoke {
+    use std::time::Duration;
+
+    use gpui_kit::*;
+
+    pub fn arm(cx: &mut App) {
+        let mode = match std::env::var("WATT_GPUI_SMOKE") {
+            Ok(m) if m == "start" || m == "start-quit" => m,
+            _ => return,
+        };
+        tracing::warn!(mode, "调试冒烟钩子已启用");
+
+        cx.spawn(async move |cx| {
+            let bg = cx.background_executor().clone();
+            bg.timer(Duration::from_millis(1500)).await;
+            crate::services::toggle_accelerate();
+            if mode == "start" {
+                return;
+            }
+            // 等待引擎进入运行态（最长 30s；includes 证书/探测等耗时）
+            for _ in 0..300 {
+                bg.timer(Duration::from_millis(100)).await;
+                if crate::services::is_engine_running() {
+                    break;
+                }
+            }
+            bg.timer(Duration::from_millis(1500)).await;
+            tracing::info!("冒烟：请求正常退出");
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
 }
