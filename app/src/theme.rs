@@ -180,10 +180,8 @@ fn apply_brand_tokens(theme: &mut Theme, dark: bool) {
     theme.colors.danger_foreground = on_brand;
     theme.colors.warning_foreground = on_brand;
     theme.colors.info_foreground = on_brand;
-    theme.colors.button_success_foreground = on_brand;
-    theme.colors.button_danger_foreground = on_brand;
-    theme.colors.button_warning_foreground = on_brand;
-    theme.colors.button_info_foreground = on_brand;
+    // button_danger / warning / success / info 在组件库里是「浅色底 + 同色系文字」，
+    // 前景色沿用默认的 danger/success/warning/info 语义色（不能设成白字，否则对比度极低）
     theme.colors.ring = primary;
     theme.colors.accent = primary_tint;
     theme.colors.success = hsla(0x22c55e);

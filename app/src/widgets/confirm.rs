@@ -46,19 +46,27 @@ pub fn confirm(
     } = options;
     // 弹层 builder 是 Fn（每次重绘都会调用），捕获值需按次 clone
     let on_ok = std::rc::Rc::new(on_ok);
+    // 对齐 antd popconfirm：仅有标题时不留空白描述行
+    let description = if description.is_empty() {
+        None
+    } else {
+        Some(description)
+    };
 
     window.open_alert_dialog(cx, move |alert, _, _| {
         let on_ok = on_ok.clone();
-        alert
+        let mut alert = alert
             .title(div().child(title.clone()))
-            .description(div().child(description.clone()))
             .confirm()
             .ok_text(ok_text.clone())
             .cancel_text(cancel_text.clone())
-            .show_cancel(true)
-            .on_ok(move |event, window, cx| {
-                on_ok(event, window, cx);
-                true
-            })
+            .show_cancel(true);
+        if let Some(desc) = description.clone() {
+            alert = alert.description(div().child(desc));
+        }
+        alert.on_ok(move |event, window, cx| {
+            on_ok(event, window, cx);
+            true
+        })
     });
 }

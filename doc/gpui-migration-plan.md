@@ -582,3 +582,53 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 1. **SettingsPage**：通用/代理/二级代理/DNS/证书/更新设置 6 组表单（含 DNS 有序列表与 DoH 探测、证书安装/卸载/生成/导出/诊断）；表单行封装可在该页沉淀到 `widgets/form.rs`。
 2. **IpPoolPage**：概览/内置池/社区 hosts/域名池表格 + 编辑弹层 + 删除/清空二次确认（`widgets::confirm`）。
 3. **Update 组件**（M5 前置或同步）：UpdateModal / Banner 待自研 updater 完成后接入。
+
+---
+
+## 十六、M4 执行记录（三）：SettingsPage（2026-12-29，`feat/gpui` 分支）
+
+### 16.1 产出
+
+| 文件 | 职责 |
+|------|------|
+| `app/src/views/settings.rs`（新增，约 2290 行） | 设置页 6 张卡片：通用（主题三态分段 + 语言下拉）/ 代理设置 / 二级代理 / DNS（有序列表 + DoH 连通性测试）/ CA 证书（状态表 + 证书信息 + 安装/移除/导出/诊断/重新生成）/ 软件更新；含 `SettingsEvent`（主题/语言变更通知外壳）、`apply_controls` 异步回填、Toast 队列、证书确认弹窗与单测 |
+| `app/src/views/mod.rs` | 注册 `settings` 模块并导出 `SettingsPage` / `SettingsEvent`；移除 `format_datetime` 的 `dead_code` 标注 |
+| `app/src/shell.rs` | 接入 `SettingsPage` 与 `SettingsEvent`：顶栏「保存设置」仅在设置页显示（调用 `save_proxy`）、顶栏主题/语言与设置页双向同步（`sync_from_ui_state` + `defer_in` 刷新下拉）、按需创建并缓存页面 |
+| `app/src/widgets/confirm.rs` | `AlertDialog` 描述为空时不渲染空白描述行（适配 popconfirm 仅标题的确认文案） |
+| `app/src/theme.rs` | 移除 `button_danger/success/warning/info_foreground` 的白色覆盖（保留填充式 Tag 白色前景），修复危险按钮在浅/深主题下对比度过低 |
+| `crates/watt-service/src/cert.rs` | 转出 `CertificateInfo` / `TrustDiagnostics`，宿主不直接依赖 `watt-cert` |
+| `app/locales/*.json` | 5 语言新增 `settings.certExported`（证书导出路径提示） |
+| `app/tests/pages.rs` | 新增 `settings_page_renders_and_interacts`（约 320 行）：顶栏保存入口、表单回填、主题/语言联动、开关点击、运行中锁定、DNS 顺序操作、证书状态切换、更新设置回填与清除跳过、页面切换 |
+
+### 16.2 行为对齐与已知偏差
+
+- **保存入口**：与 Vue `AppHeader.showSave` 一致，顶栏右上角「保存设置」仅设置页显示；代理设置为草稿，点击保存才写 `ProxySettings.json`（未加载成功时拒绝保存并提示失败）。主题/语言即时生效并写 `UiState.json`，设置页控件与顶栏下拉双向同步。更新设置由卡片内「保存更新设置」独立保存（单独文件，避免两处整对象覆盖）。
+- **证书导出**：Vue 通过浏览器 Blob 下载；GPUI 写入 `Downloads/watt-toolkit-ca.pem`（`dirs::download_dir()` 回退 home），成功后 Toast 显示完整路径（新增 5 语言文字）。
+- **证书操作**：安装后按状态校验给成功/「安装命令执行但校验未通过」警告；移除/重新生成复用 `widgets::confirm` 二次确认（不可点遮罩关闭）；提权取消失败映射为 `settings.elevateCancelled`；诊断结果用可关闭 `Alert` 展示建议列表；重新生成的旧信任清理告警逐条 Toast。
+- **运行中锁定**：代理模式、正向端口、HTTP→HTTPS、SOCKS5 开关/端口、终端代理禁用并展示警示文案（与 Vue 一致）；二级代理与 DNS 不锁定。
+- **DNS 列表**：`resolver_servers` 为空时仅按旧字段（`use_doh`/`custom_doh_address`/`master_dns`）合成展示，首次编辑才写回 `resolver_servers`；增删/上移下移/填充默认均同步回内存设置；DoH 仅对 `https://` 端点显示「测试」，严格单端点探测，结果 Toast（成功含 `host / ips / ms`，失败含错误原因）。
+- **更新卡片**：M4 尚未接入自研 updater（M5），「检查更新」点击提示 `about.updateWip`（与关于页占位一致），「查看详情」仅在存在新版本时显示（M4 无更新状态故不渲染）；「手动下载」沿用关于页 `RELEASE_PAGE_URL`；保存更新设置显示后端校验错误原文（如非 HTTPS 更新源）。
+- **证书状态表**：英文 `Days Remaining` 标签需 132px 才不换行，状态描述表 `label_width(132)`，证书信息表沿用 104px。
+- **主题修正**：此前 M4（二）把 `button_danger/success/warning/info_foreground` 统一设为白色，但组件库这些按钮是「浅色底 + 同色文字」，导致危险按钮白字浅粉底几乎不可读；现仅保留 `button_primary_foreground` 白字与填充式 Tag 白色前景，危险按钮恢复红字，深/浅主题均清晰。
+- **外部样式**：antd 960px 宽度下 `md` 断点生效（`:md="12" :lg="8"` 实为 50% 列宽），表单行按 2 列 310px / 3 列 200px 折行；控件尺寸沿用组件库默认（工具栏类小按钮除外）。
+
+### 16.3 验证
+
+| 检查 | 结果 |
+|------|------|
+| `cargo test -p watt-toolkit-gpui` | lib **28 passed**（新增设置页 10 项单测：DNS 合成/端口与间隔夹紧/指纹分组/取消判定/模式映射/预设/导出落盘）；`tests/pages.rs` **3 passed**（新增设置页集成用例）；`tests/shell.rs` **1 passed** |
+| 真机运行截屏（gpui-kit driver `render_to_image`：临时启用 `driver` 特性构建后已还原 `Cargo.toml`/`Cargo.lock`） | 隔离数据目录加载真实配置：浅色中文（顶部 / DNS 列表 / CA 证书 / 软件更新）与暗色英文（顶部 / 证书 / 更新）共 7 张截图；960×640 无横向溢出；证书状态表与 SHA-256 换行正常；主按钮与选中态品牌蓝；危险按钮红字可读 |
+| 真实服务初始化 | 截屏时加载真实 `ProxySettings.json` / `UiState.json` / CA 证书（本机已安装信任，显示「已安装并信任 · 3545 天」）；未启停引擎，退出后无残留进程、`ProxyEnable=0`、hosts 无 `Steam++` 标记 |
+| `cargo clippy -p watt-toolkit-gpui --all-targets` | **0 告警** |
+| `cargo check --workspace` | 通过（仅仓库原有 unused dependency 提示） |
+| `cargo test -p watt-service` | 23 passed / 3 ignored（未受影响） |
+
+### 16.4 验证方法备注（后续里程碑复用）
+
+- gpui-kit 提供 `driver` 特性（见 `gpui-kit/src/driver.rs`）：debug 构建 + `GPUI_KIT_DRIVER=stdin`，通过 stdin 逐行发送 `wait 2200` / `scroll x y 0 -520 pixel` / `screenshot <png>` / `quit`，截图走 GPUI `render_to_image`（Windows D3D11），不依赖前台窗口/桌面截屏；验证后已把临时加入的 `driver` 特性还原，未进入仓库依赖。
+- 桌面 `PrintWindow`/`CopyFromScreen` 在当前锁屏/远程会话下会得到黑屏或纯色，截图验证优先使用 driver。
+
+### 16.5 M4 剩余
+
+1. **IpPoolPage**：概览/内置池/社区 hosts/域名池表格 + 编辑弹层 + 删除/清空二次确认（`widgets::confirm`）。
+2. **Update 组件**（随 M5）：UpdateModal / Banner / 首页顶栏更新红点接入自研 updater。

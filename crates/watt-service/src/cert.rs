@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Serialize;
-use watt_cert::ca::{CaCertificate, CertificateInfo};
+pub use watt_cert::TrustDiagnostics;
+pub use watt_cert::ca::CertificateInfo;
+use watt_cert::ca::CaCertificate;
 
 use crate::state::AppServices;
 

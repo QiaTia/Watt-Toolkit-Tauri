@@ -474,3 +474,373 @@ fn accel_read<R>(
 ) -> R {
     page.read_with(cx, |page, _| f(page))
 }
+
+/* ===================== 设置页（M4 三） ===================== */
+
+use watt_config::settings::UpdateSettings;
+use watt_service::cert::{CertStatusDto, CertificateInfo, TrustDiagnostics};
+use watt_toolkit_gpui::views::SettingsPage;
+
+fn settings_page(shell: &Entity<Shell>, cx: &VisualTestContext) -> Entity<SettingsPage> {
+    shell.read_with(cx, |s, _| {
+        s.settings_page().expect("设置页应已创建").clone()
+    })
+}
+
+#[gpui_kit::test]
+fn settings_page_renders_and_interacts(cx: &mut TestAppContext) {
+    reset_ui_state();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(cx, ThemePref::Auto, None);
+    });
+
+    let mut shell_slot: Option<Entity<Shell>> = None;
+    let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let view = cx.new(|cx| Shell::new(window, cx));
+        shell_slot = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let shell = shell_slot.expect("窗口构建回调应被执行");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    draw(&mut cx);
+
+    /* 1. 顶栏「保存设置」仅设置页显示；点击侧栏「设置」创建页面 */
+    assert_label(&mut cx, &i18n::t("common.save"), false);
+    click_label(&mut cx, "设置");
+    draw(&mut cx);
+    assert_eq!(shell.read_with(&cx, |s, _| s.active_page()), Page::Settings);
+    assert!(shell.read_with(&cx, |s, _| s.settings_page().is_some()));
+    assert_label(&mut cx, &i18n::t("common.save"), true);
+    let page = settings_page(&shell, &cx);
+    assert!(!page.read_with(&cx, |p, _| p.settings_loaded()));
+
+    /* 2. 注入代理设置（含 legacy DNS 合成）：两帧后回填控件 */
+    let settings = ProxySettings {
+        proxy_mode: ProxyMode::System,
+        system_proxy_port: 12345,
+        socks5_proxy_enable: true,
+        socks5_proxy_port: 9999,
+        enable_http_proxy_to_https: true,
+        terminal_proxy_enable: false,
+        two_level_agent: watt_config::TwoLevelAgentSettings {
+            enable: true,
+            proxy_type: Some("HTTP".into()),
+            ip: Some("10.0.0.1".into()),
+            port: 8080,
+            username: Some("u".into()),
+            password: Some("p".into()),
+        },
+        dns: watt_config::DnsSettings {
+            use_doh: true,
+            custom_doh_address: Some("https://dns.example/dns-query".into()),
+            master_dns: Some("8.8.8.8".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| p.set_data_for_tests(settings.clone(), cx));
+    });
+    draw(&mut cx);
+    draw(&mut cx);
+
+    assert!(page.read_with(&cx, |p, _| p.settings_loaded()));
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.loaded_settings().proxy_mode),
+        ProxyMode::System
+    );
+    assert!(page.read_with(&cx, |p, _| p.loaded_settings().socks5_proxy_enable));
+    let (sys_port, socks_port) = page.read_with(&cx, |p, app| p.port_inputs_for_tests(app));
+    assert_eq!(sys_port, "12345");
+    assert_eq!(socks_port, "9999");
+    assert_eq!(page.read_with(&cx, |p, _| p.dns_count()), 2);
+    assert_eq!(
+        page.read_with(&cx, |p, app| p.dns_values(app)),
+        vec![
+            "https://dns.example/dns-query".to_string(),
+            "8.8.8.8".to_string()
+        ]
+    );
+    assert_label(&mut cx, &i18n::t("settings.socks5Enable"), true);
+    assert_label(&mut cx, &i18n::t("settings.terminalProxy"), true);
+    assert_label(&mut cx, &i18n::t("settings.twoLevelEnable"), true);
+    assert_label(&mut cx, &i18n::t("settings.httpRedirect"), true);
+
+    /* 3. 通用卡：主题三态切换即时生效并同步外壳顶栏 */
+    click_label(&mut cx, &i18n::t("settings.themeDark"));
+    draw(&mut cx);
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.theme_pref()),
+        ThemePref::Dark
+    );
+    assert_eq!(shell.read_with(&cx, |s, _| s.theme_pref()), ThemePref::Dark);
+    assert_eq!(ui_state::current().theme_mode, "dark");
+    click_label(&mut cx, &i18n::t("settings.themeAuto"));
+    draw(&mut cx);
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.theme_pref()),
+        ThemePref::Auto
+    );
+    assert_eq!(ui_state::current().theme_mode, "auto");
+
+    /* 4. 通用卡：语言切换即时生效并回灌顶栏（英文） */
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.set_locale("en", window, cx));
+    });
+    draw(&mut cx);
+    draw(&mut cx);
+    assert_eq!(i18n::current(), "en");
+    assert_eq!(ui_state::current().locale, "en");
+    assert_label(&mut cx, &i18n::t("settings.dnsAdd"), true);
+    assert_label(&mut cx, &i18n::t("common.save"), true);
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.set_locale("zh-Hans", window, cx));
+    });
+    draw(&mut cx);
+    draw(&mut cx);
+    assert_eq!(i18n::current(), "zh-Hans");
+    assert_label(&mut cx, &i18n::t("settings.dnsAdd"), true);
+
+    /* 5. 代理卡开关：真实点击切换草稿 */
+    let terminal_label = i18n::t("settings.terminalProxy");
+    assert!(!page.read_with(&cx, |p, _| p.loaded_settings().terminal_proxy_enable));
+    click_label(&mut cx, &terminal_label);
+    draw(&mut cx);
+    assert!(page.read_with(&cx, |p, _| p.loaded_settings().terminal_proxy_enable));
+    click_label(&mut cx, &terminal_label);
+    draw(&mut cx);
+    assert!(!page.read_with(&cx, |p, _| p.loaded_settings().terminal_proxy_enable));
+
+    let http_label = i18n::t("settings.httpRedirect");
+    assert!(page.read_with(&cx, |p, _| p
+        .loaded_settings()
+        .enable_http_proxy_to_https));
+    click_label(&mut cx, &http_label);
+    draw(&mut cx);
+    assert!(!page.read_with(&cx, |p, _| p
+        .loaded_settings()
+        .enable_http_proxy_to_https));
+
+    let socks_label = i18n::t("settings.socks5Enable");
+    assert!(page.read_with(&cx, |p, _| p.loaded_settings().socks5_proxy_enable));
+    click_label(&mut cx, &socks_label);
+    draw(&mut cx);
+    assert!(!page.read_with(&cx, |p, _| p.loaded_settings().socks5_proxy_enable));
+
+    /* 6. 引擎运行中：开关禁用、模式切换忽略；停止后恢复 */
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| {
+            p.set_state_for_tests(
+                EngineStateDto::Running {
+                    started_at: chrono::Utc::now(),
+                    mode: "System".into(),
+                },
+                cx,
+            );
+        });
+    });
+    draw(&mut cx);
+    assert!(page.read_with(&cx, |p, _| p.engine_running()));
+    click_label(&mut cx, &socks_label);
+    draw(&mut cx);
+    assert!(!page.read_with(&cx, |p, _| p.loaded_settings().socks5_proxy_enable));
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| p.select_mode(ProxyMode::Pac, cx));
+    });
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.loaded_settings().proxy_mode),
+        ProxyMode::System
+    );
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| {
+            p.set_state_for_tests(EngineStateDto::Stopped, cx);
+            p.select_mode(ProxyMode::Pac, cx);
+        });
+    });
+    draw(&mut cx);
+    assert!(!page.read_with(&cx, |p, _| p.engine_running()));
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.loaded_settings().proxy_mode),
+        ProxyMode::Pac
+    );
+
+    /* 7. DNS 列表：上移/下移、添加、填充默认、删除（顺序同步回设置） */
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.move_dns_server(0, 1, window, cx));
+    });
+    draw(&mut cx);
+    let moved = page.read_with(&cx, |p, app| p.dns_values(app));
+    assert_eq!(
+        moved,
+        vec![
+            "8.8.8.8".to_string(),
+            "https://dns.example/dns-query".to_string()
+        ]
+    );
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.loaded_settings().dns.resolver_servers.clone()),
+        moved
+    );
+
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.add_dns_server(window, cx));
+    });
+    draw(&mut cx);
+    assert_eq!(page.read_with(&cx, |p, _| p.dns_count()), 3);
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.loaded_settings().dns.resolver_servers.clone()),
+        vec![
+            "8.8.8.8".to_string(),
+            "https://dns.example/dns-query".to_string(),
+            String::new()
+        ]
+    );
+
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.fill_default_dns(window, cx));
+    });
+    draw(&mut cx);
+    let preset = page.read_with(&cx, |p, app| p.dns_values(app));
+    assert_eq!(preset.len(), 6);
+    assert_eq!(preset[0], "https://doh.pub/dns-query");
+    assert_eq!(preset[5], "114.114.114.114");
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.loaded_settings().dns.resolver_servers.clone()),
+        preset
+    );
+
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.remove_dns_server(0, window, cx));
+    });
+    draw(&mut cx);
+    assert_eq!(page.read_with(&cx, |p, _| p.dns_count()), 5);
+    assert_eq!(
+        page.read_with(&cx, |p, app| p.dns_values(app))[0],
+        "https://dns.alidns.com/dns-query"
+    );
+
+    /* 8. CA 证书卡：未安装 → 安装/导出/诊断/重新生成；已安装 → 移除信任 + 证书信息表 */
+    let not_after = chrono::Utc::now() + chrono::Duration::days(365);
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| {
+            p.set_cert_for_tests(
+                Some(CertStatusDto {
+                    subject: "Watt Toolkit CA".into(),
+                    serial: "AB12".into(),
+                    not_after,
+                    days_remaining: 365,
+                    expired: false,
+                    installed: false,
+                    warning: None,
+                }),
+                None,
+                cx,
+            );
+        });
+    });
+    draw(&mut cx);
+    assert_label(&mut cx, &i18n::t("settings.install"), true);
+    assert_label(&mut cx, &i18n::t("settings.uninstall"), false);
+    assert_label(&mut cx, &i18n::t("settings.exportCert"), true);
+    assert_label(&mut cx, &i18n::t("settings.certDiagnose"), true);
+    assert_label(&mut cx, &i18n::t("settings.regenerate"), true);
+
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| {
+            p.set_cert_for_tests(
+                Some(CertStatusDto {
+                    subject: "Watt Toolkit CA".into(),
+                    serial: "AB12".into(),
+                    not_after,
+                    days_remaining: 365,
+                    expired: false,
+                    installed: true,
+                    warning: None,
+                }),
+                Some(CertificateInfo {
+                    subject: "CN=Watt Toolkit CA".into(),
+                    serial: "AB12".into(),
+                    not_before: chrono::Utc::now() - chrono::Duration::days(1),
+                    not_after,
+                    sha1: "AABBCCDD".into(),
+                    sha256: "00112233445566778899AABBCCDDEEFF".into(),
+                }),
+                cx,
+            );
+        });
+    });
+    draw(&mut cx);
+    assert_label(&mut cx, &i18n::t("settings.install"), false);
+    assert_label(&mut cx, &i18n::t("settings.uninstall"), true);
+
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| {
+            p.set_diagnostics_for_tests(
+                Some(TrustDiagnostics {
+                    cert_file_exists: true,
+                    installed: true,
+                    same_cn_certs: Some(1),
+                    elevated: Some(false),
+                    advice: vec!["测试诊断建议".into()],
+                }),
+                cx,
+            );
+        });
+    });
+    draw(&mut cx);
+
+    /* 9. 软件更新卡：保存/检查/手动下载按钮、跳过版本清除、输入回填 */
+    let update_settings = UpdateSettings {
+        auto_check: false,
+        check_interval_hours: 12,
+        endpoint: Some("https://mirror.example/latest.json".into()),
+        skipped_version: Some("0.5.3".into()),
+    };
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| p.set_update_for_tests(update_settings, cx));
+    });
+    draw(&mut cx);
+    draw(&mut cx);
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.loaded_update_settings().check_interval_hours),
+        12
+    );
+    assert!(!page.read_with(&cx, |p, _| p.loaded_update_settings().auto_check));
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.loaded_update_settings().endpoint.clone()),
+        Some("https://mirror.example/latest.json".to_string())
+    );
+    let (interval, endpoint) = page.read_with(&cx, |p, app| p.update_inputs_for_tests(app));
+    assert_eq!(interval, "12");
+    assert_eq!(endpoint, "https://mirror.example/latest.json");
+    assert_label(&mut cx, &i18n::t("update.saveSettings"), true);
+    assert_label(&mut cx, &i18n::t("update.checkNow"), true);
+    assert_label(&mut cx, &i18n::t("update.manualDownload"), true);
+    assert_label(&mut cx, &i18n::t("update.autoCheck"), true);
+    assert_label(&mut cx, &i18n::t("update.clearSkip"), true);
+
+    cx.update(|_window, cx| {
+        page.update(cx, |p, cx| p.clear_skipped_version(cx));
+    });
+    draw(&mut cx);
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.loaded_update_settings().skipped_version.clone()),
+        None
+    );
+    assert_label(&mut cx, &i18n::t("update.clearSkip"), false);
+
+    click_label(&mut cx, &i18n::t("common.save"));
+    draw(&mut cx);
+    assert!(!page.read_with(&cx, |p, _| p.is_saving()));
+
+    /* 10. 离开设置页：顶栏保存按钮隐藏 */
+    click_label(&mut cx, "关于");
+    draw(&mut cx);
+    assert_eq!(shell.read_with(&cx, |s, _| s.active_page()), Page::About);
+    assert_label(&mut cx, &i18n::t("common.save"), false);
+
+    i18n::set_locale("zh-Hans");
+    ui_state::reset_for_tests(UiState::default());
+    draw(&mut cx);
+}

@@ -8,7 +8,7 @@
 //! - 页面内容在 M4 逐页迁移，M3 仅以占位内容验证外壳与导航。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarCollapsible, SidebarGroup, SidebarMenu, SidebarMenuItem, SidebarToggleButton,
@@ -22,7 +22,7 @@ use watt_service::engine::EngineStateDto;
 
 use crate::theme::ThemePref;
 use crate::ui_state;
-use crate::views::{AboutPage, AcceleratorPage, HomePage, LogsPage};
+use crate::views::{AboutPage, AcceleratorPage, HomePage, LogsPage, SettingsEvent, SettingsPage};
 
 /// 侧栏展开宽度（对齐旧版 antd `a-layout-sider :width="208"`）
 const SIDEBAR_WIDTH: Pixels = px(208.);
@@ -112,11 +112,16 @@ pub struct Shell {
     locale_select: Entity<SelectState<Vec<String>>>,
     /// 语言切换后需要重建主题下拉的显示名（在 render 后用 `defer_in` 执行）
     refresh_theme_select: bool,
+    /// 语言切换后同步顶栏语言下拉的选中项（设置页内切语言时）
+    refresh_locale_select: bool,
+    /// 顶栏改动主题/语言后同步设置页控件（在 render 后用 `defer_in` 执行）
+    sync_settings_page: bool,
     // 页面视图：按需创建（首次进入该页时初始化），切页保留各自状态
     about_page: Option<Entity<AboutPage>>,
     home_page: Option<Entity<HomePage>>,
     logs_page: Option<Entity<LogsPage>>,
     accelerator_page: Option<Entity<AcceleratorPage>>,
+    settings_page: Option<Entity<SettingsPage>>,
     _subscriptions: Vec<Subscription>,
     _appearance_sub: Subscription,
 }
@@ -195,6 +200,7 @@ impl Shell {
                     if let Some(option) = crate::i18n::LOCALES.iter().find(|l| l.label == label) {
                         crate::i18n::set_locale(option.code);
                         this.refresh_theme_select = true;
+                        this.sync_settings_page = true;
                         cx.notify();
                     }
                 }
@@ -242,10 +248,13 @@ impl Shell {
             theme_select,
             locale_select,
             refresh_theme_select: false,
+            refresh_locale_select: false,
+            sync_settings_page: false,
             about_page: None,
             home_page: None,
             logs_page: None,
             accelerator_page: None,
+            settings_page: None,
             _subscriptions: subscriptions,
             _appearance_sub: appearance_sub,
         };
@@ -284,7 +293,31 @@ impl Shell {
                         Some(cx.new(|cx| AcceleratorPage::new(window, cx)));
                 }
             }
-            Page::Pool | Page::Settings => {}
+            Page::Settings => {
+                if self.settings_page.is_none() {
+                    let page = cx.new(|cx| SettingsPage::new(window, cx));
+                    // 设置页内切主题/语言：同步顶栏状态与下拉（页面本身已应用变更）
+                    let sub = cx.subscribe(
+                        &page,
+                        |this, _page, event: &SettingsEvent, cx| {
+                            match event {
+                                SettingsEvent::ThemePrefChanged(pref) => {
+                                    this.theme_pref = *pref;
+                                    this.refresh_theme_select = true;
+                                }
+                                SettingsEvent::LocaleChanged(_) => {
+                                    this.refresh_theme_select = true;
+                                    this.refresh_locale_select = true;
+                                }
+                            }
+                            cx.notify();
+                        },
+                    );
+                    self._subscriptions.push(sub);
+                    self.settings_page = Some(page);
+                }
+            }
+            Page::Pool => {}
         }
     }
 
@@ -328,6 +361,11 @@ impl Shell {
         self.accelerator_page.as_ref()
     }
 
+    /// 设置页视图（无头测试断言用）
+    pub fn settings_page(&self) -> Option<&Entity<SettingsPage>> {
+        self.settings_page.as_ref()
+    }
+
     /// 切页（侧栏点击）
     pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.active != page {
@@ -342,6 +380,8 @@ impl Shell {
         self.theme_pref = pref;
         ui_state::update(|s| s.theme_mode = pref.as_str().to_string());
         crate::theme::apply(cx, pref, None);
+        // 顶栏改了主题：若设置页已创建，下一帧同步其分段选中态
+        self.sync_settings_page = true;
         cx.notify();
     }
 
@@ -357,6 +397,13 @@ impl Shell {
         let border = cx.theme().border;
         let collapsed = self.collapsed;
         let title = crate::i18n::t(self.active.label_key());
+        let show_save = self.active == Page::Settings;
+        let save_loading = self
+            .settings_page
+            .as_ref()
+            .map(|p| p.read(cx).is_saving())
+            .unwrap_or(false);
+        let save_label = crate::i18n::t("common.save");
 
         h_flex()
             .h(TOP_BAR_HEIGHT)
@@ -383,6 +430,20 @@ impl Shell {
                 h_flex()
                     .items_center()
                     .gap_2()
+                    .when(show_save, |el| {
+                        el.child(
+                            Button::new("settings-save")
+                                .primary()
+                                .loading(save_loading)
+                                .label(save_label.clone())
+                                .accessibility_label(save_label)
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    if let Some(page) = this.settings_page.clone() {
+                                        page.update(cx, |page, cx| page.save_proxy(cx));
+                                    }
+                                })),
+                        )
+                    })
                     .child(div().w(px(124.)).child(Select::new(&self.locale_select).small()))
                     .child(div().w(px(132.)).child(Select::new(&self.theme_select).small())),
             )
@@ -440,6 +501,7 @@ impl Shell {
             Page::Home => self.home_page.clone().map(|p| p.into_any_element()),
             Page::Logs => self.logs_page.clone().map(|p| p.into_any_element()),
             Page::Accelerator => self.accelerator_page.clone().map(|p| p.into_any_element()),
+            Page::Settings => self.settings_page.clone().map(|p| p.into_any_element()),
             _ => None,
         };
         match view {
@@ -461,16 +523,38 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 语言切换后刷新主题下拉的显示名（需窗口上下文，不能在 SelectEvent 回调里直接做）
-        if self.refresh_theme_select {
+        // 语言/主题同步：刷新顶栏下拉显示与选中项，并把变更回灌设置页控件
+        if self.refresh_theme_select || self.refresh_locale_select || self.sync_settings_page {
+            let refresh_theme = self.refresh_theme_select;
+            let refresh_locale = self.refresh_locale_select;
+            let sync_settings = self.sync_settings_page;
             self.refresh_theme_select = false;
-            cx.defer_in(window, |this, window, cx| {
-                let options = theme_options();
-                let index = Some(IndexPath::new(this.theme_pref.index()));
-                this.theme_select.update(cx, |state, cx| {
-                    state.set_items(options, window, cx);
-                    state.set_selected_index(index, window, cx);
-                });
+            self.refresh_locale_select = false;
+            self.sync_settings_page = false;
+            cx.defer_in(window, move |this, window, cx| {
+                if refresh_theme {
+                    let options = theme_options();
+                    let index = Some(IndexPath::new(this.theme_pref.index()));
+                    let select = this.theme_select.clone();
+                    select.update(cx, |state, cx| {
+                        state.set_items(options, window, cx);
+                        state.set_selected_index(index, window, cx);
+                    });
+                }
+                if refresh_locale {
+                    let options = locale_options();
+                    let index = Some(IndexPath::new(crate::i18n::index_of(crate::i18n::current())));
+                    let select = this.locale_select.clone();
+                    select.update(cx, |state, cx| {
+                        state.set_items(options, window, cx);
+                        state.set_selected_index(index, window, cx);
+                    });
+                }
+                if sync_settings {
+                    if let Some(page) = this.settings_page.clone() {
+                        page.update(cx, |page, cx| page.sync_from_ui_state(window, cx));
+                    }
+                }
             });
         }
 

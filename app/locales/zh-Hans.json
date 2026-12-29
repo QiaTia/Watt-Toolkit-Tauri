@@ -158,7 +158,8 @@
     "certDiagnoseTitle": "信任存储诊断",
     "certInstallVerifyFailed": "根证书安装命令已执行，但校验未通过。请检查系统信任设置，或导出 PEM 手动安装。",
     "certUninstalled": "根证书信任已移除。",
-    "certRegenerated": "CA 已重新生成，旧信任已清理；请重新安装根证书后再启用 HTTPS 加速。"
+    "certRegenerated": "CA 已重新生成，旧信任已清理；请重新安装根证书后再启用 HTTPS 加速。",
+    "certExported": "证书已导出到：%{path}"
   },
   "pool": {
     "summary": "共 %{hosts} 个域名、%{ips} 个 IP",

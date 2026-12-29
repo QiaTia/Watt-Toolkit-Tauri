@@ -158,7 +158,8 @@
     "certDiagnoseTitle": "トラストストアの診断",
     "certInstallVerifyFailed": "インストールコマンドは実行されましたが、検証に失敗しました。システムの信頼設定を確認するか、PEM をエクスポートして手動でインストールしてください。",
     "certUninstalled": "ルート証明書の信頼を削除しました。",
-    "certRegenerated": "CA を再生成し、古い信頼を削除しました。HTTPS 加速を有効にする前にルート証明書を再インストールしてください。"
+    "certRegenerated": "CA を再生成し、古い信頼を削除しました。HTTPS 加速を有効にする前にルート証明書を再インストールしてください。",
+    "certExported": "証明書をエクスポートしました：%{path}"
   },
   "pool": {
     "summary": "%{hosts} ドメイン、%{ips} 個の IP",

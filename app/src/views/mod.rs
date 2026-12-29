@@ -1,4 +1,4 @@
-//! M4 页面视图：`about` / `home` / `logs` / `accelerator`（其余页面按复杂度递增逐步迁入）。
+//! M4 页面视图：`about` / `home` / `logs` / `accelerator` / `settings`（IP 池待迁入）。
 //!
 //! 约定：
 //! - 每个页面是一个独立的 GPUI `Entity`（由 `Shell` 按需创建并缓存，切页不丢状态）；
@@ -10,6 +10,7 @@ pub mod about;
 pub mod accelerator;
 pub mod home;
 pub mod logs;
+pub mod settings;
 
 use std::future::Future;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,6 +30,7 @@ pub use about::AboutPage;
 pub use accelerator::AcceleratorPage;
 pub use home::HomePage;
 pub use logs::LogsPage;
+pub use settings::{SettingsEvent, SettingsPage};
 
 /// 在服务 tokio 运行时上执行异步任务并等待结果。
 ///
@@ -162,7 +164,6 @@ pub(crate) fn format_time_ms(ts_ms: u64) -> String {
 }
 
 /// 本地时间 `YYYY/MM/DD HH:mm:ss`（对齐 `new Date(iso).toLocaleString()`）
-#[allow(dead_code)] // 设置页（证书生效/过期时间）迁移时启用
 pub(crate) fn format_datetime(dt: &chrono::DateTime<chrono::Utc>) -> String {
     dt.with_timezone(&chrono::Local)
         .format("%Y/%m/%d %H:%M:%S")

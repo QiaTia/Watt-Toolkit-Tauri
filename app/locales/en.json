@@ -158,7 +158,8 @@
     "certDiagnoseTitle": "Trust store diagnostics",
     "certInstallVerifyFailed": "The install command ran but verification failed. Check the system trust settings or export the PEM and install it manually.",
     "certUninstalled": "Root certificate trust removed.",
-    "certRegenerated": "CA regenerated and old trust cleaned up. Reinstall the root certificate before enabling HTTPS acceleration."
+    "certRegenerated": "CA regenerated and old trust cleaned up. Reinstall the root certificate before enabling HTTPS acceleration.",
+    "certExported": "Certificate exported to: %{path}"
   },
   "pool": {
     "summary": "%{hosts} domains, %{ips} IPs",
