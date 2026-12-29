@@ -270,7 +270,9 @@
     "dispUnmatched": "Non correspondant",
     "dispLocal": "Local",
     "empty": "Aucun journal",
-    "total": "%{total} entrées"
+    "total": "%{total} entrées",
+    "prevPage": "Page précédente",
+    "nextPage": "Page suivante"
   },
   "update": {
     "title": "Mise à jour",
@@ -321,7 +323,8 @@
     "platform": "Plateforme",
     "dataDir": "Répertoire de données",
     "license": "Ce projet est open source sous licence GPL-3.0.",
-    "sourceLabel": "Projet d’origine :"
+    "sourceLabel": "Projet d’origine :",
+    "updateWip": "La mise à jour automatique arrivera à la prochaine étape. Vous pouvez télécharger la dernière version manuellement pour l'instant."
   },
   "shell": {
     "nav": "Navigation",

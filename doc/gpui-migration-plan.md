@@ -489,3 +489,50 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 3. **品牌区图标**：当前为 `primary` 圆角方块 + "W" 占位，M4 迁移 About/顶栏时换成真实 `app-icon` 资源。
 4. **无头测试环境未注入资产源**：图标在测试中不加载（不影响标签/交互断言）；生产由 `AppAssets` 提供图标。
 5. **Vue 侧 `ui/` 仍保留**：`app/locales/*.json` 是转换产物，M6 删除 `ui/` 后成为唯一事实来源（脚本可留作历史参考或一并删除）。
+
+---
+
+## 十四、M4 执行记录（一）：About / Home / Logs（2026-12-29，`feat/gpui` 分支）
+
+> M4 按复杂度从低到高推进；本批先迁 3 个页面与公共视图基建，Accelerator / Settings / IpPool 与 Update 组件（Dialog/Progress/Banner）留待下一批。
+
+### 14.1 产出
+
+| 文件 | 职责 |
+|------|------|
+| `app/src/views/mod.rs` | 页面公共件：`service_call`（tokio 运行时执行服务调用、无服务返回 `None`）、`card` / `card_title` / `hint` / `mono` / `descriptions`（对齐 antd Card/Descriptions）、`pager`（自绘分页：组件库 `Pagination` 内置文案仅英文）、`format_bytes` / `format_time_ms` / `format_datetime`、引擎状态文案 key 与状态圆点配色 |
+| `app/src/views/about.rs` | 关于页：内嵌 app-icon + 名称 + 版本标签 + 简介 + 更新入口（「检查更新」M5 前置灰、「手动下载」打开 Release 页）+ 平台/数据目录描述表 + GPL-3.0 与原项目链接 |
+| `app/src/views/home.rs` | 首页：引擎状态卡（状态圆点/文案/错误信息，运行中显示上下行流量并按 1s 轮询 `engine_get_stats`）+ 证书状态卡（有效/过期标签、主题/序列号/剩余天数，未加载时 Skeleton）+ 应用信息卡；订阅引擎事件实时刷新；离开运行态流量归零 |
+| `app/src/views/logs.rs` | 日志页：访问日志 / 运行日志双 Tab（`TabBar`）；访问日志过滤（关键字 Enter/清空触发、方法、状态码段、处置分类，下拉 `cleanable` 清空）、运行日志过滤（关键字、最低级别）；自动刷新开关（2s 轮询当前激活 Tab）；刷新 / 清空；`DataTable` 表格（状态码/级别配色 Tag、等宽时间、路径与内容列 fill + 截断）；分页（20/50/100/200 每页 + 页数 + 上/下一页）；语言切换时刷新处置下拉项与输入框占位符 |
+| `app/src/platform.rs`（新增） | 系统浏览器打开外链：`validate_external_url` 校验协议后 Windows `ShellExecuteW` / macOS `open` / Linux `xdg-open` |
+| `app/src/assets.rs` | `AppAssets` 新增内嵌应用图标 `images/app-icon.png`（`src-tauri/icons/128x128.png`，72px 关于页/24px 侧栏共用）；图标集补充 `ChevronLeft` / `ChevronRight`（分页按钮） |
+| `app/src/shell.rs` | 页面视图按需创建并缓存（切页不丢状态）；内容区不再显示占位标题与占位说明（顶栏已有页面标题）；侧栏品牌区换成真实应用图标；新增 `about_page()` / `home_page()` / `logs_page()` 访问器；调试构建 `WATT_GPUI_PAGE=about|home|logs|logs-runtime|pool|settings|accelerator` 可覆盖首屏页面（真机截图/排查用，release 不读取） |
+| `app/src/theme.rs` | 新增 `card_bg(cx)`：`--bg-card` 色（浅色 `#ffffff` / 深色 `#141414`），供卡片容器统一取色 |
+| `crates/watt-service/src/logs.rs` | 转出 `AccessLogEntry` / `AccessLogFilter` / `AccessLogPage` / `Disposition`，宿主无需直接依赖 `watt-core` |
+| `app/locales/*.json` | 5 语言新增 `about.updateWip`、`logs.prevPage`、`logs.nextPage` |
+| `app/tests/pages.rs`（新增） | 无头集成测试：关于页按钮、首页状态注入、日志页双 Tab / 运行日志数据 / 级别过滤 / 清空 / 英文文案切换 |
+
+### 14.2 行为对齐与已知偏差
+
+- **标题栏内页面标题由顶栏承担**：Vue 版内容区不重复渲染页面标题（M3 外壳的占位标题已移除）。
+- **关于页**：版本标签显示 `v0.6.0`（不附带 ` · Tauri`）；「检查更新」置灰并提示 `about.updateWip`——自研 updater 属 M5；「手动下载」可打开 `RELEASE_PAGE_URL`。
+- **首页**：`UpdateBanner` 随更新模块（M5）接入；证书/应用信息卡与 Vue 版一致，加载中显示 Skeleton。
+- **日志页**：分页用自绘 `pager`（`< 1 / 2 >`）而非组件库 `Pagination`，避免中文界面出现内置英文 `Previous / Next`；运行日志 `message` 单行截断（表格行高固定，完整内容可选中复制/由 `cell_label` 提供）；清空日志沿用 Vue 版行为不弹二次确认。
+- **卡片样式**：antd `a-card :bordered="false"` 为无边框 + 轻阴影；GPUI 版用 `--bg-card` 底色 + 1px `--border` 细边框（阴影在无 GPU 截图中不明显，改为边框更稳定）。
+
+### 14.3 验证
+
+| 检查 | 结果 |
+|------|------|
+| `cargo test -p watt-toolkit-gpui` | lib **12 passed**（新增 `format_bytes` / `format_time_ms` 单测）；`tests/shell.rs` **1 passed**；`tests/pages.rs` **1 passed** |
+| 真机运行（隔离数据目录 `%TEMP%\watt-gpui-m4-data`，`WATT_GPUI_PAGE` 指定首屏） | 截屏核对：关于页（浅色中文）、首页（浅色中文、暗色英文）、日志-运行日志（浅色中文，8 条启动日志 + 级别标签 + 分页 `1 / 1`）、日志-访问日志（暗色英文，空态 `No logs yet`）；960×640 无布局溢出，5 语言/明暗切换正常 |
+| `cargo clippy -p watt-toolkit-gpui --all-targets` | 0 告警 |
+| `cargo check --workspace` | 通过（仅仓库原有 unused dependency 提示） |
+| 宿主机基线 | 截屏期间未启动引擎：无残留进程、`ProxyEnable=0`（截图后已清理临时数据目录与脚本） |
+
+### 14.4 下一批（M4 剩余）
+
+1. **AcceleratorPage**：模式 Segmented（运行中禁用并提示）+ 启停/统计/探测摘要 + 项目目录（云端/缓存 Tag、搜索、全选/清空、刷新、分组折叠态持久化到 `UiState` 或独立文件、分组三态勾选、连通性测试与延迟配色）+ 说明卡片；启动引擎参数装配下沉到共享 helper（与托盘/一键加速一致）。
+2. **SettingsPage**：通用/代理/二级代理/DNS（有序列表增删改 + 上下移 + 默认DoH测试）/证书（安装/卸载/生成/导出/诊断）/更新设置；表单控件封装（字段行 + 说明）可按实际需要沉淀到 `widgets/form.rs`。
+3. **IpPoolPage**：概览/内置池/社区 hosts/域名池表格 + 编辑弹层 + 删除二次确认（`widgets::confirm`）+ 清空确认。
+4. **Update 组件**（M5 前置或同步）：UpdateModal / Banner 待 updater 完成后接入。

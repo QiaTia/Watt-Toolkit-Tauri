@@ -9,10 +9,12 @@ rust_i18n::i18n!("locales", fallback = "zh-Hans");
 
 pub mod assets;
 pub mod i18n;
+pub mod platform;
 pub mod services;
 pub mod shell;
 pub mod single_instance;
 pub mod theme;
 pub mod tray;
 pub mod ui_state;
+pub mod views;
 pub mod widgets;

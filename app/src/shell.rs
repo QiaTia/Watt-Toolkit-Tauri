@@ -22,6 +22,7 @@ use watt_service::engine::EngineStateDto;
 
 use crate::theme::ThemePref;
 use crate::ui_state;
+use crate::views::{AboutPage, HomePage, LogsPage};
 
 /// 侧栏展开宽度（对齐旧版 antd `a-layout-sider :width="208"`）
 const SIDEBAR_WIDTH: Pixels = px(208.);
@@ -86,6 +87,21 @@ impl Page {
     }
 }
 
+/// 调试构建：解析 `WATT_GPUI_PAGE` 指定的首屏页面（release 不编译此函数）
+#[cfg(debug_assertions)]
+fn debug_start_page() -> Option<Page> {
+    let raw = std::env::var("WATT_GPUI_PAGE").ok()?;
+    match raw.as_str() {
+        "home" => Some(Page::Home),
+        "accelerator" => Some(Page::Accelerator),
+        "pool" => Some(Page::Pool),
+        "settings" => Some(Page::Settings),
+        "logs" | "logs-runtime" => Some(Page::Logs),
+        "about" => Some(Page::About),
+        _ => None,
+    }
+}
+
 /// 应用外壳视图
 pub struct Shell {
     active: Page,
@@ -96,6 +112,10 @@ pub struct Shell {
     locale_select: Entity<SelectState<Vec<String>>>,
     /// 语言切换后需要重建主题下拉的显示名（在 render 后用 `defer_in` 执行）
     refresh_theme_select: bool,
+    // 页面视图：按需创建（首次进入该页时初始化），切页保留各自状态
+    about_page: Option<Entity<AboutPage>>,
+    home_page: Option<Entity<HomePage>>,
+    logs_page: Option<Entity<LogsPage>>,
     _subscriptions: Vec<Subscription>,
     _appearance_sub: Subscription,
 }
@@ -124,11 +144,18 @@ impl Shell {
         let services = crate::services::try_services();
         let engine_running = crate::services::is_engine_running();
         // landing 规则：引擎未运行默认进加速页，运行中进首页
-        let active = if engine_running {
+        #[allow(unused_mut)]
+        let mut active = if engine_running {
             Page::Home
         } else {
             Page::Accelerator
         };
+        // 调试构建：`WATT_GPUI_PAGE=about|home|logs|logs-runtime|pool|settings|accelerator`
+        // 覆盖首屏页面（真机截图 / 排查用；release 构建不读取该变量）
+        #[cfg(debug_assertions)]
+        if let Some(page) = debug_start_page() {
+            active = page;
+        }
 
         let theme_select = cx.new(|cx| {
             SelectState::new(
@@ -206,7 +233,7 @@ impl Shell {
             }
         });
 
-        Self {
+        let mut this = Self {
             active,
             collapsed: state.sidebar_collapsed,
             engine_running,
@@ -214,8 +241,42 @@ impl Shell {
             theme_select,
             locale_select,
             refresh_theme_select: false,
+            about_page: None,
+            home_page: None,
+            logs_page: None,
             _subscriptions: subscriptions,
             _appearance_sub: appearance_sub,
+        };
+        // 首屏落地页按需创建
+        this.ensure_page(active, window, cx);
+        this
+    }
+
+    /// 按需创建目标页面的视图实体（M4 已迁移：关于 / 首页 / 日志；其余为占位）
+    fn ensure_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        match page {
+            Page::About => {
+                if self.about_page.is_none() {
+                    self.about_page = Some(cx.new(|_| AboutPage::new()));
+                }
+            }
+            Page::Home => {
+                if self.home_page.is_none() {
+                    self.home_page = Some(cx.new(HomePage::new));
+                }
+            }
+            Page::Logs => {
+                if self.logs_page.is_none() {
+                    let page = cx.new(|cx| LogsPage::new(window, cx));
+                    // 调试构建：`WATT_GPUI_PAGE=logs-runtime` 首屏直接落在运行日志 Tab
+                    #[cfg(debug_assertions)]
+                    if std::env::var("WATT_GPUI_PAGE").as_deref() == Ok("logs-runtime") {
+                        page.update(cx, |page, cx| page.set_tab_for_tests(true, cx));
+                    }
+                    self.logs_page = Some(page);
+                }
+            }
+            Page::Accelerator | Page::Pool | Page::Settings => {}
         }
     }
 
@@ -239,10 +300,26 @@ impl Shell {
         self.engine_running
     }
 
+    /// 关于页视图（未进入过该页为 `None`；无头测试断言用）
+    pub fn about_page(&self) -> Option<&Entity<AboutPage>> {
+        self.about_page.as_ref()
+    }
+
+    /// 首页视图（未进入过该页为 `None`；无头测试断言用）
+    pub fn home_page(&self) -> Option<&Entity<HomePage>> {
+        self.home_page.as_ref()
+    }
+
+    /// 日志页视图（未进入过该页为 `None`；无头测试断言用）
+    pub fn logs_page(&self) -> Option<&Entity<LogsPage>> {
+        self.logs_page.as_ref()
+    }
+
     /// 切页（侧栏点击）
-    pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+    pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.active != page {
             self.active = page;
+            self.ensure_page(page, window, cx);
             cx.notify();
         }
     }
@@ -343,6 +420,29 @@ impl Shell {
                 )
             })
     }
+    /// 当前页内容：已迁移页面渲染对应视图实体，未迁移页面显示占位说明
+    fn render_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let view = match self.active {
+            Page::About => self.about_page.clone().map(|p| p.into_any_element()),
+            Page::Home => self.home_page.clone().map(|p| p.into_any_element()),
+            Page::Logs => self.logs_page.clone().map(|p| p.into_any_element()),
+            _ => None,
+        };
+        match view {
+            Some(view) => view,
+            None => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(crate::i18n::t("shell.placeholder")),
+                )
+                .into_any_element(),
+        }
+    }
 }
 
 impl Render for Shell {
@@ -362,7 +462,6 @@ impl Render for Shell {
 
         let background = cx.theme().background;
         let foreground = cx.theme().foreground;
-        let muted = cx.theme().muted_foreground;
         let active = self.active;
         let collapsed = self.collapsed;
         let brand_text = "Watt Toolkit";
@@ -384,17 +483,10 @@ impl Render for Shell {
                             .py_3()
                             .when(collapsed, |el| el.justify_center())
                             .child(
-                                // 品牌色圆角方块占位应用图标（M4 换真实 app-icon 资源）
-                                div()
+                                // 应用图标（内嵌 app-icon 资源，与关于页同一份）
+                                img(crate::assets::APP_ICON)
                                     .size(px(24.))
-                                    .rounded_md()
-                                    .bg(cx.theme().primary)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_xs()
-                                    .text_color(cx.theme().primary_foreground)
-                                    .child("W"),
+                                    .rounded(px(6.)),
                             )
                             .when(!collapsed, |el| {
                                 el.child(
@@ -413,8 +505,8 @@ impl Render for Shell {
                                     .id(page.element_id())
                                     .icon(page.icon())
                                     .active(active == page)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_page(page, cx);
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.set_page(page, window, cx);
                                     }))
                             })),
                         ),
@@ -432,21 +524,8 @@ impl Render for Shell {
                             .id("shell-content")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
                             .p_6()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(crate::i18n::t(active.label_key())),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(muted)
-                                    .child(crate::i18n::t("shell.placeholder")),
-                            ),
+                            .child(self.render_page(cx)),
                     ),
             )
     }

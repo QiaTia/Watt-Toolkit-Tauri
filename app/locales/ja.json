@@ -270,7 +270,9 @@
     "dispUnmatched": "不一致",
     "dispLocal": "ローカル",
     "empty": "ログはまだありません",
-    "total": "全 %{total} 件"
+    "total": "全 %{total} 件",
+    "prevPage": "前へ",
+    "nextPage": "次へ"
   },
   "update": {
     "title": "ソフトウェア更新",
@@ -321,7 +323,8 @@
     "platform": "プラットフォーム",
     "dataDir": "データディレクトリ",
     "license": "本プロジェクトは GPL-3.0 ライセンスでオープンソースとして公開されています。",
-    "sourceLabel": "元プロジェクト："
+    "sourceLabel": "元プロジェクト：",
+    "updateWip": "自動更新は次のマイルストーンで有効になります。現在は手動で最新版をダウンロードできます。"
   },
   "shell": {
     "nav": "ナビゲーション",

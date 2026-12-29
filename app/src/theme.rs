@@ -16,7 +16,7 @@
 //! - 原生标题栏（Windows `DWMWA_USE_IMMERSIVE_DARK_MODE`）同步为当前明暗，避免深色界面
 //!   顶一条白色标题栏（等价 Vue 版 `getCurrentWindow().setTheme(...)`）。
 
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{rgb, App, Hsla, Window, WindowAppearance};
 
 /// 主题偏好（用户可选的三态；`Auto` 展开为实际浅/深）
@@ -111,6 +111,18 @@ pub fn apply(cx: &mut App, pref: ThemePref, window: Option<&mut Window>) {
 
 fn hsla(hex: u32) -> Hsla {
     rgb(hex).into()
+}
+
+/// 卡片背景（对齐 `base.css` 的 `--bg-card`：浅色 `#ffffff` / 深色 `#141414`）。
+///
+/// gpui-kit 主题没有独立的 card token（`popover`/`sidebar` 同为该色，但语义不同），
+/// 这里按当前明暗直接取色，供 `views` 的卡片容器统一使用。
+pub fn card_bg(cx: &gpui_kit::App) -> Hsla {
+    if cx.theme().is_dark() {
+        hsla(0x141414)
+    } else {
+        hsla(0xffffff)
+    }
 }
 
 /// 把 `base.css` 的设计令牌写入 gpui-kit 主题（`theme.colors` 与 `theme.tokens` 由

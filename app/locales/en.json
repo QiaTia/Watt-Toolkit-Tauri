@@ -270,7 +270,9 @@
     "dispUnmatched": "Unmatched",
     "dispLocal": "Local",
     "empty": "No logs yet",
-    "total": "%{total} entries"
+    "total": "%{total} entries",
+    "prevPage": "Previous page",
+    "nextPage": "Next page"
   },
   "update": {
     "title": "Software Update",
@@ -321,7 +323,8 @@
     "platform": "Platform",
     "dataDir": "Data Directory",
     "license": "This project is open source under the GPL-3.0 license.",
-    "sourceLabel": "Original project:"
+    "sourceLabel": "Original project:",
+    "updateWip": "Auto-update is coming in the next milestone. You can download the latest version manually for now."
   },
   "shell": {
     "nav": "Navigation",

@@ -270,7 +270,9 @@
     "dispUnmatched": "未匹配",
     "dispLocal": "本機",
     "empty": "暫無日誌",
-    "total": "共 %{total} 條"
+    "total": "共 %{total} 條",
+    "prevPage": "上一頁",
+    "nextPage": "下一頁"
   },
   "update": {
     "title": "軟體更新",
@@ -321,7 +323,8 @@
     "platform": "平台",
     "dataDir": "資料目錄",
     "license": "本專案基於 GPL-3.0 授權條款開源。",
-    "sourceLabel": "原專案："
+    "sourceLabel": "原專案：",
+    "updateWip": "自動更新功能將在下一里程碑啟用，目前可先手動下載新版本。"
   },
   "shell": {
     "nav": "導覽",

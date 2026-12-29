@@ -270,7 +270,9 @@
     "dispUnmatched": "未匹配",
     "dispLocal": "本地",
     "empty": "暂无日志",
-    "total": "共 %{total} 条"
+    "total": "共 %{total} 条",
+    "prevPage": "上一页",
+    "nextPage": "下一页"
   },
   "update": {
     "title": "软件更新",
@@ -321,7 +323,8 @@
     "platform": "平台",
     "dataDir": "数据目录",
     "license": "本项目基于 GPL-3.0 许可证开源。",
-    "sourceLabel": "原项目："
+    "sourceLabel": "原项目：",
+    "updateWip": "自动更新功能将在下一里程碑启用，当前可先手动下载新版本。"
   },
   "shell": {
     "nav": "导航",
