@@ -1,0 +1,330 @@
+# Tauri + Vue → GPUI Kit 迁移实施方案
+
+> 目标：将桌面壳与 UI 从 Tauri 2（WebView2 + Vue3 + ant-design-vue）迁移到 GPUI Kit 1.x（Rust 原生），
+> 8 个业务 crate（25,704 行）零改动复用。撰写日期：2026-12-29。
+> 估算基线：**28–46 人日（中位 ~36 人日）**，单人全时约 7–9 周。
+> 本文档只做规划，不含实现。
+
+---
+
+## 一、目标与不变量
+
+### 1.1 目标
+
+| # | 目标 | 衡量方式 |
+|---|------|----------|
+| 1 | 删除运行时 WebView2 依赖，单二进制交付 | 进程树无 WebView2；安装包体积与内存对比基线下降 |
+| 2 | 6 个页面 + 5 语言 + 明暗主题功能对等 | 见第六节验收矩阵逐项通过 |
+| 3 | 核心引擎零改动 | `crates/` 除新增 `watt-service` 外不修改；现有测试全绿 |
+| 4 | 托盘/单实例/更新/退出清理契约不变 | 强杀进程后无 hosts/系统代理/终端代理黑洞 |
+
+### 1.2 不变量（任何改动不得破坏）
+
+| 项 | 值 / 约束 | 原因 |
+|----|-----------|------|
+| 应用标识 | `net.steampp.watttoolkit` | 数据目录/证书目录分裂会导致用户配置丢失 |
+| hosts 标记 | `# Steam++ Start` / `# Steam++ End` | 与 C# 版/旧版共用，清理逻辑依赖 |
+| 端口 | 443 / 26501 / 8868 | 接入面与运行态一一对应 |
+| 黑洞铁律 | hosts 处于劫持态 ⇒ 443 必须监听；反之不可留 hosts 块 | 启动 `cleanup_orphans` + 退出清理两侧兜底 |
+| IPC 语义 | 44 个命令的参数与 DTO 字段 | 服务层解耦后 Tauri 版与 GPUI 版共用同一套 |
+| 更新契约 | `latest.json` + minisign 签名 + `installMode=quiet` | 老版本用户升级链路不断 |
+| 窗口 | 960×640，`resizable=false`，`maximizable=false` | 现有布局按固定尺寸设计 |
+| 语言 | zh-Hans / zh-Hant / en / ja / fr | 5 份 locale 约 1,878 行 |
+
+### 1.3 非目标（本期不做）
+
+- 不改 `watt-core`/`watt-cert`/`watt-hosts`/`watt-dns`/`watt-script`/`watt-config`/`watt-cloud`/`watt-elevate` 的业务逻辑。
+- 不新增功能（加速项目、IP 池、日志行为与当前 Tauri 版保持一致）。
+- 不保留常驻 WebView 做过渡（否则内存收益归零）。
+- **不纳入 Linux 平台支持**（已定 D2）：仅 Windows 全量验收 + macOS 构建/手工验收；Linux 特权与非特权均留待二期。
+
+### 1.4 已确认决策（2026-12-29）
+
+| # | 决策点 | 结论 | 影响 |
+|---|--------|------|------|
+| D1 | 托盘实现 | **社区 crate 优先**，M0 验证不可用再兜底自研 Win32/AppKit | 风险 R1 的缓解路径固定为「先 A 后 B」 |
+| D2 | Linux | **不做**（首期及本期均不纳入） | 省 2–4 人日；打包仅 Windows + macOS |
+| D3 | 更新通道 | **自研 minisign 校验，保持与现有 `latest.json` 契约兼容** | 旧版本用户升级链不断（M5 必测） |
+| D4 | i18n | **现成 crate**（如 `rust-i18n`） | 不写自研 resolver，只写 TS locale → 资源转换脚本 |
+| D5 | 旧 `ui/` | **切换发布后删除** | M6 删除 `ui/`，不长期保留 |
+
+---
+
+## 二、目标架构
+
+```
+D:/Project/Watt-Toolkit-Tauri/
+├── crates/
+│   ├── watt-service/          # 新增：host-independent 应用服务层（原 commands/* 的业务逻辑）
+│   │   └── src/{lib.rs, state.rs, engine.rs, cert.rs, settings.rs,
+│   │            accelerate.rs, ip_pool.rs, logs.rs, update.rs, app_info.rs}
+│   ├── watt-*（8 个现有 crate） # 零改动
+│   └── ...
+├── src-tauri/                 # 过渡期保留：薄适配层，命令体只做 DTO 转换 + 调 watt-service
+├── app/                       # 新增：GPUI 应用二进制（watt-toolkit-gpui）
+│   ├── src/main.rs            # gpui_kit::application().run(...)
+│   ├── src/state.rs           # Arc<AppServices> + Entity 状态
+│   ├── src/theme.rs           # 三态主题（light/dark/auto → Theme）
+│   ├── src/i18n.rs            # 5 语言资源加载与切换
+│   ├── src/router.rs          # 6 路由（Sidebar 选中态 + landing 规则）
+│   ├── src/platform/{tray.rs, single_instance.rs, updater.rs, opener.rs}
+│   ├── src/views/{home.rs, accelerator.rs, ip_pool.rs, settings.rs, logs.rs, about.rs}
+│   ├── src/widgets/{table.rs, form.rs, confirm.rs, log_view.rs, ...}
+│   └── assets/（图标、locale 资源，由构建期 include_str!）
+└── ui/                        # 迁移完成后删除（保留至切换发布）
+```
+
+### 2.1 分层与依赖方向
+
+```
+views (GPUI Entity) ──► AppState(Arc<AppServices> + Entity 字段)
+                            │
+                            ▼
+                     watt-service（纯 Rust，异步，术语：service 方法）
+                            │
+                            ▼
+            watt-core / watt-cert / watt-hosts / watt-dns / watt-script /
+            watt-config / watt-cloud / watt-elevate（现有 8 crate）
+```
+
+- `watt-service` **不得依赖 `tauri` 或 `gpui`**，可独立用 `cargo test` 验证。
+- Tauri 过渡期：`src-tauri/src/commands/*.rs` 变为 1 行委托；GPUI 版直接从 `watt-service` 取数。
+- 原 `AppState`（`engine` Mutex、`ca` RwLock、`settings_lock`、`cert_lock`、`data_dir`、`migration`）整体下沉为 `watt_service::AppServices`。
+- 事件通道：`watt://engine-state-changed` / `watt://update-progress` → 改为 `tokio::sync::watch` / `broadcast`；GPUI 侧 `cx.spawn` 订阅后 `cx.notify()`；Tauri 过渡期由适配层转发为 `app.emit`。
+
+### 2.2 命令 → 服务模块映射（44 个）
+
+| service 模块 | 原命令 |
+|--------------|--------|
+| `app_info` | `get_app_info` |
+| `engine` | `engine_start` `engine_stop` `engine_get_state` `engine_get_stats` `engine_probe_summary` |
+| `cert` | `cert_get_status` `cert_get_info` `cert_install` `cert_uninstall` `cert_export_ca` `cert_diagnose` `cert_regenerate` |
+| `settings` | `settings_get_proxy` `settings_save_proxy` `dns_probe_doh` `community_hosts_get_settings` `community_hosts_save_settings` `community_hosts_refresh` |
+| `accelerate` | `accelerate_get_projects` `accelerate_refresh` `accelerate_set_enabled` `accelerate_get_rules` `accelerate_connectivity_test` |
+| `ip_pool` | `ip_pool_refresh` `ip_pool_builtin_list` `ip_pool_domain_overview` `ip_pool_list` `ip_pool_save_domain` `ip_pool_remove_domain` `ip_pool_clear` `ip_pool_refresh_host` `ip_pool_probe_domain` |
+| `logs` | `proxy_access_logs` `proxy_access_logs_clear` `runtime_logs` `runtime_logs_clear` |
+| `update` | `update_check` `update_install` `update_get_settings` `update_save_settings` `update_gatekeeper_script` |
+| `migrate` | `migration_get_report` |
+| 保留在宿主 | `open_external`（`open` crate） |
+
+### 2.3 状态管理映射（Pinia → GPUI Entity）
+
+| 现 Pinia store | 行数 | GPUI 侧承载 |
+|----------------|-----:|-------------|
+| `proxy.ts` | 196 | `AppState.proxy: Entity<ProxyState>`（1s stats 轮询、15s probe 轮询、engine-state 订阅） |
+| `settings.ts` | 101 | `Entity<SettingsForm>`（ensureLoaded 去重、loadError） |
+| `cert.ts` | 91 | `Entity<CertState>` |
+| `accelerate.ts` | 333 | `Entity<AccelerateState>`（catalog、勾选集、分组测试、折叠态） |
+| `ipPool.ts` | 197 | `Entity<IpPoolState>` |
+| `logs.ts`（在 LogsPage） | — | `Entity<LogsState>`（双 tab、分页、定时刷新） |
+| `update.ts` | 356 | `Entity<UpdateState>` + `UpdateService` 进度订阅 |
+| `theme.ts` / `app.ts` | 91 | `theme.rs`（三态 + 系统明暗监听）+ `app_info` |
+
+---
+
+## 三、阶段规划（里程碑）
+
+> 依赖关系：M0 → M1 → M2 → M3 → M4 → M5 → M6；M1 可与 M0 并行，M5 可与 M4 后半段并行。
+> 每个里程碑均要求可编译、可演示、可回滚（独立分支或 feature 开关）。
+
+### M0 预研与技术切片（3 人日）— 先暴露阻塞点
+
+| 任务 | 交付物 | 验收 |
+|------|--------|------|
+| 锁 `gpui-kit = "~1.1"`，确认 Rust 1.100.1 编译通过，`cargo tree -d` 无重复 gpui | `Cargo.toml` 依赖接通、空窗口可跑 | `cargo run -p watt-toolkit-gpui` 打开窗口 |
+| 托盘方案验证：评估 `gpui-tray`/`tray-icon` 可用性，兜底 Win32 `Shell_NotifyIcon` + 事件桥接 | 托盘 PoC（左键唤起、菜单三项） | 关闭窗口隐藏、托盘退出清理生效 |
+| 中文 IME / 字体 / DPI 验证（Windows 优先） | 记录截图与已知问题 | 中文输入框可正常组字 |
+| 单实例 PoC（Win32 命名互斥 + 唤起） | `platform/single_instance.rs` | 二次启动不产生第二进程 |
+| 组件冒烟：`Root` + `Sidebar` + `DataTable` + `AlertDialog` + `Select` 各 1 例 | 组件 Demo 页 | 无编译错误、交互正常 |
+
+**门禁（Go/No-Go）**：托盘 + 中文 IME + 单实例三项任一未通过，暂停后续阶段，先解决或调整方案。
+
+### M1 服务层解耦（6 人日）— 独立可交付、零回归
+
+| 任务 | 说明 |
+|------|------|
+| 新建 `crates/watt-service` | 迁入 `AppState`、`migrate.rs`；定义 `AppServices::new(data_dir)` |
+| 迁 44 个命令体 | 参数/DTO 原样保留；去掉 `#[tauri::command]` 与 `AppHandle` 参数 |
+| 事件通道 | `engine-state`、`update-progress` 改为 watch/broadcast；Tauri 壳转发 |
+| `src-tauri/commands/*` 改薄委托 | 每个命令函数变成 1–3 行 |
+| 回归测试 | 新增 service 层单测（覆盖参数校验、锁顺序、错误映射） |
+
+**验收**：`cargo test --workspace` 全绿；`cargo clippy --workspace --all-targets` 无新增告警；Tauri 版手工冒烟无回归；`src-tauri` 命令注册表不变（仍是 44 条）。
+
+### M2 宿主与保活（6 人日）
+
+| 任务 | 说明 |
+|------|------|
+| `app/src/main.rs` 启动序列 | 日志（`runtime_log` 环形缓冲保留）→ 首启迁移 → CA `load_or_generate` → 装配 `AppServices` → 启动清理 `cleanup_orphans` → 终端代理残留清理 → 托盘 |
+| 窗口生命周期 | 960×640 固定；关闭请求拦截隐藏；托盘左键唤起；退出菜单走完整清理（引擎 shutdown + 终端代理还原） |
+| 托盘三行为 | 网络加速启停（复用 `tray.rs::toggle_accelerate` 逻辑，下沉到 `watt-service::engine::toggle_from_settings`）、打开主面板、退出 |
+| 单实例 | 命名互斥 + 唤醒已有实例窗口 |
+| 后台任务 | community hosts 30min 检查循环（`tokio` 定时 → GPUI 后台 task）；`runtime_log` 采集层 |
+
+**验收**：与 `doc/MEMORY.md` 铁律一致——强杀进程/正常退出/托盘退出三种路径后，hosts 无残留标记块、系统代理不指向死端口、终端代理环境变量已还原（按 §6.1 检查表逐项核对）。
+
+### M3 UI 基座（4 人日）
+
+| 任务 | 说明 |
+|------|------|
+| 主题 | 三态 light/dark/auto → `gpui_kit` Theme；语义 token 对齐现有 `base.css` 的 `--bg/--border/--primary`；原生标题栏深浅同步（Win DWM / macOS AppKit） |
+| i18n | 现有 5 份 TS locale → 资源文件（一次性转换脚本，转换结果入库）；Rust 侧用现成 crate（`rust-i18n`，已定 D4）`t!("nav.home")` + 参数插值；`zh-Hans`/`zh-Hant`/`en`/`ja`/`fr` 切换即时刷新 |
+| 外壳 | `Sidebar`（6 项 + 折叠 + 底部引擎状态徽标）+ 顶栏标题 + 内容滚动区；landing 规则（引擎未运行默认进加速页） |
+| 通用封装 | `widgets/table.rs`（DataTable 分页/列宽/排序封装）、`widgets/form.rs`（label + 校验）、`widgets/confirm.rs`（AlertDialog 二次确认）、`toast`（Notification） |
+| 存储 | localStorage → 配置文件（`Settings/UiState.json`：主题、折叠态、语言等） |
+
+**验收**：外壳可切换 6 页（占位）、切 5 语言、切明暗，960×640 无溢出；`gpui_kit::test` 至少 1 个 headless 用例通过。
+
+### M4 页面迁移（11 人日）— 按复杂度从低到高
+
+| 顺序 | 页面 | 行数 | 主要组件 | 估时 | 风险 |
+|-----:|------|-----:|----------|-----:|------|
+| 1 | AboutPage | 158 | Card/Typography/Button | 0.5 | 低 |
+| 2 | HomePage | 155 | Card/Statistic/Tag | 0.5 | 低 |
+| 3 | LogsPage | 411 | Tabs + 双表格 + 分页 + 筛选 + 定时刷新 | 1.5 | 中（表格刷新性能） |
+| 4 | AcceleratorPage | 640 | Segmented + Collapse + 分组表 + 连通性测试 + 折叠态持久化 | 2.5 | 中 |
+| 5 | SettingsPage | 792 | 5 卡片表单 + DNS 有序列表编辑 + 证书区 + 主题 Segmented | 3.0 | 中高（表单状态多） |
+| 6 | IpPoolPage | 861 | 多表格 + Segmented + Modal 编辑 + Popconfirm + 社区 hosts 表单 | 3.0 | 高（交互最多） |
+| — | UpdateModal / UpdateBanner / AppHeader | ~510 | Dialog/Progress/Banner | 1.0 | 中（进度事件） |
+
+**每页完成定义（DoD）**：
+
+1. 数据与行为与 Tauri 版逐项对照一致（含边界：空态、加载、错误、二次确认、禁用态）。
+2. 全部文案走 i18n，5 语言无截断/无换行溢出（960×640 下检查）。
+3. 明暗两套主题下显示正常。
+4. 至少 1 个 headless UI 交互测试（关键操作路径）。
+5. 与后端 service 调用无阻塞 UI（长任务用 `cx.spawn` + 加载态）。
+
+**验收**：与 Tauri 版并排跑同一套手工用例，差异为 0（截图/行为记录进 `doc/`）。
+
+### M5 自动更新与分发（6 人日）
+
+| 任务 | 说明 |
+|------|------|
+| 自研 updater | 复用现有 `update.rs` 的候选 endpoint 逻辑（GitHub 源 + 自定义源 + 引擎代理直连）；`latest.json` 解析、版本比较、下载（`reqwest` 流式进度）、**minisign 验签**、`expectedVersion` 校验、安装前强制停引擎 |
+| 平台安装 | Windows：NSIS `/S` 静默安装（安装器接管后进程退出）；macOS：zip/dmg 解压覆盖 + Gatekeeper 脚本；~~Linux~~（D2：不做） |
+| 打包 | Windows：NSIS/Inno Setup 脚本（沿用 `net.steampp.watttoolkit`、图标、requireAdministrator 清单）；macOS：`.app` + codesign + notarytool；~~Linux AppImage~~（D2：不做） |
+| 发布产物 | `latest.json` 生成脚本（签名由 minisign 密钥产出），与现有 GitHub Release 通道兼容 |
+| 升级链路实测 | 用当前 Tauri 0.6.0 安装版 → 检测到 GPUI 版 → 静默安装成功且数据目录复用 |
+
+**验收**：Tauri 0.6.0 → GPUI 版真实升级一次（Windows 真机），升级后证书、设置、IP 池缓存、加速项目勾选全部保留；macOS 侧至少完成本地构建 + 手工安装验证。
+
+### M6 稳定化与切换（4 人日）
+
+| 任务 | 说明 |
+|------|------|
+| 全量回归 | 第六节验收矩阵逐项勾选；`cargo test --workspace`、`clippy`；headless UI 用例全绿 |
+| 性能对比 | 冷启动时间、常驻内存（GPUI vs Tauri+WebView2）、二进制/安装包体积，记录到 `doc/` |
+| 灰度与回滚 | GPUI 版先发预发布 tag；保留 Tauri 版安装包可回退；确认无阻断再切默认发布 |
+| 清理 | 删除 `ui/`、`src-tauri/` 中 UI 相关配置（`tauri.conf.json`、capabilities、`build.rs` 保留项视 R2 决定）；更新 README/脚本 |
+
+---
+
+## 四、平台能力对照与选型
+
+| 能力 | Tauri 现方案 | GPUI 方案 | 备注 / 风险 |
+|------|--------------|-----------|-------------|
+| 系统托盘 | `tauri::tray`（`tray.rs` 255 行） | **社区 crate 优先**（`gpui-tray` 等，D1）；不可用再兜底 Win32 `Shell_NotifyIcon` + AppKit `NSStatusItem`，事件经通道投递到 GPUI 主线程 | **最高风险**，M0 门禁项；菜单项文案需随引擎状态更新 |
+| 单实例 | `tauri-plugin-single-instance` | Win32 命名互斥 / Unix 锁文件 + 唤起已有窗口 | M0 PoC；需处理「二次启动不要误清理运行中实例的 hosts/系统代理」 |
+| 窗口生命周期 | `RunEvent::Exit` + `CloseRequested` | GPUI 自带事件循环；关闭拦截 + 退出清理手动编排 | 退出清理顺序：停引擎 → 终端代理还原 → 退出 |
+| 自动更新 | `tauri-plugin-updater` + minisign | **自研**（`minisign-verify` + 现有下载逻辑，D3） | 契约必须兼容（`latest.json`、签名、静默安装） |
+| 打开外链 | `tauri-plugin-opener` | `open` crate | 无风险 |
+| 打包 | Tauri bundler（NSIS / dmg / AppImage） | Windows 安装器脚本 + macOS 打包脚本（Linux 不做，D2） | 发布流水线需重建 |
+| 主题/标题栏 | antd algorithm + `setTheme` | `gpui_kit` Theme + Win DWM `DWMWA_USE_IMMERSIVE_DARK_MODE` / macOS appearance | M3 |
+| i18n | vue-i18n（5 语言） | Rust 侧资源 + 切换通知（Kit 内置 locale 仅覆盖组件内置文案） | 业务文案需全量迁移 |
+| 本地存储 | localStorage + 后端 JSON | 全部走 `Settings/*.json` | 迁移后 `localStorage` 项丢失一次（可接受，需在发布说明注明） |
+| 通知/提示 | antd `message` / `notification` | `window.push_notification` / Notification | — |
+| 表格 | `a-table`（分页在前端/后端） | `DataTable`/`Table`（虚拟滚动、固定列、排序、多选）+ 自封装分页条 | LogsPage 分页由后端 DTO 返回，需对接 |
+| 二次确认 | `a-popconfirm` | `AlertDialog`（不可点遮罩关闭） | 符合「删除二次确认」约定 |
+| 图标 | `@ant-design/icons-vue` | Kit 内置 Lucide（`gpui-kit-assets`） | 个别图标需替换选型 |
+
+---
+
+## 五、工作分解与排期
+
+| 里程碑 | 内容 | 人日 | 依赖 | 并行建议 |
+|--------|------|-----:|------|----------|
+| M0 | 预研切片 | 3 | — | — |
+| M1 | 服务层解耦 | 6 | — | 可与 M0 并行（2 人） |
+| M2 | 宿主保活 | 6 | M0、M1 | — |
+| M3 | UI 基座 | 4 | M0 | 可与 M1 并行（前端位） |
+| M4 | 6 页面 + 3 组件 | 11 | M2、M3 | 2 人可对半并行（页间无强依赖） |
+| M5 | 更新与打包 | 6 | M1 | 可与 M4 后半段并行 |
+| M6 | 稳定与切换 | 4 | M4、M5 | — |
+| **合计** | | **40** | | 单人约 8 周；2 人约 5 周 |
+
+> 相较上轮区间 28–46 人日：本表取中位规划值，各阶段实际预留 ±30% 缓冲（见第七节风险）。
+
+---
+
+## 六、验收矩阵
+
+### 6.1 代理状态清理（每轮迭代必测）
+
+| # | 场景 | 预期 |
+|---|------|------|
+| 1 | 托盘/面板启动 Hosts 模式 → 关闭窗口（隐藏） | 443 仍监听，加速不断 |
+| 2 | 托盘「退出」 | hosts 无 `Steam++` 块；443 释放；终端代理环境变量还原 |
+| 3 | 任务管理器强杀进程 → 重新启动 | 启动清理：hosts 残留块摘除；系统代理若指向死端口被撤销 |
+| 4 | 引擎运行中 → 托盘「退出」→ 立刻再次启动 | 无端口占用、无重复 hosts 块 |
+| 5 | 卸载/重启后 | 系统代理不指向本机死端口 |
+
+### 6.2 页面功能
+
+| 页面 | 核查点 |
+|------|--------|
+| Home | 引擎状态标签、流量统计 1s 刷新、证书/应用信息卡、更新横幅 |
+| Accelerator | 模式切换、项目勾选保存、分组折叠态持久化、连通性测试逐项 RTT、启动/停止 |
+| IpPool | 域名概览、内置池、社区 hosts 设置/立即拉取、IP 增删改、单域名探测/刷新、清空二次确认、编辑弹层校验 |
+| Settings | 5 组设置加载/保存、DNS 服务器有序编辑（增删/上移下移/默认/DoH 探测）、证书安装/卸载/重新生成/导出/诊断、更新设置 |
+| Logs | 双 tab、过滤、分页、自动刷新、清空确认、状态码/级别着色 |
+| About | 版本信息、检查更新、手动下载、开源地址 |
+
+### 6.3 跨切面
+
+- 5 语言切换（含日期/字节/时间格式）；明暗主题；960×640 下无截断与换行溢出；中文 IME；100%/125%/150% 缩放；关闭→托盘→恢复。
+- 单实例：运行中再次双击图标 → 唤起原窗口。
+
+### 6.4 自动化
+
+- `cargo test --workspace`（现有 crates + `watt-service` 新增单测）
+- `cargo clippy --workspace --all-targets -- -D warnings`（或项目既有标准）
+- `gpui_kit::test` headless 用例：外壳路由、至少每页 1 条关键路径
+- 升级链路：Tauri 0.6.0 → GPUI 版（Windows 真机）
+
+---
+
+## 七、风险登记与缓解
+
+| # | 风险 | 概率 | 影响 | 缓解 |
+|---|------|-----|------|------|
+| R1 | 托盘在 GPUI 下不稳定/需自研平台代码 | 高 | 高 | M0 门禁；预留 Win32/AppKit 原生实现 + 2 人日缓冲 |
+| R2 | 中文 IME/字体/缩放问题 | 中 | 高 | M0 真机验证；必要时锁 `gpui-kit` 版本并上报上游 |
+| R3 | 自研 updater 与旧通道不兼容 | 中 | 高 | 先写校验/安装的纯函数单测；用真实 Release 做升级演练 |
+| R4 | 表单/表格交互与 antd 行为差异（校验时机、分页、空态） | 中 | 中 | 逐页 DoD 对照；`AlertDialog`/`Input` 行为差异记录到迁移说明 |
+| R5 | Linux 需 Vulkan、无 WebView2 兜底，验证成本高 | — | 低 | **已定不做（D2）**；若二期接入另估 +2–4 人日 |
+| R6 | GPUI 上游 0.x 变更拖累 | 低 | 中 | 锁 `gpui-kit = "~1.1"`；升级单独提交；`cargo tree -d` 检查 |
+| R7 | 迁移期 Tauri 版仍需修 bug，双线分叉 | 中 | 中 | 服务层/M1 完成后两版共用 `watt-service`，UI 修复只在 Tauri 版做、GPUI 版按页补齐 |
+| R8 | 工作区 8 个未提交改动丢失或混入 | — | 低 | 已处理：2026-12-29 已作为独立 commit 提交（`cargo check` + `vue-tsc` 通过） |
+
+---
+
+## 八、分支、提交与发布策略
+
+1. **开工前**：原工作区 8 个未提交改动（`update.rs`、`IpPoolPage.vue`、5 个 locale、`components.d.ts`）已于 2026-12-29 提交到 `main`。
+2. **M1 独立 PR**：`feat/service-layer` 合入 `main`，对 Tauri 版零行为变化，可立即发布 0.6.x。
+3. **M0/M2–M5**：在 `feat/gpui` 分支（或独立 worktree）推进，按里程碑打 tag，不阻塞 `main` 的 Tauri 修复。
+4. **M6 切换**：`feat/gpui` 合入并发布 `1.0.0-gpui.1` 预发布；观察一版后切换默认发布渠道；确认后**删除 `ui/` 与 `src-tauri/` 残留 UI 配置**（D5）。
+5. **依赖变更纪律**：任何 `gpui-kit`/GPUI 升级单独提交并附 `cargo tree -d` 输出与变更说明。
+
+---
+
+## 九、决策记录
+
+D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
+
+- D1 托盘：社区 crate 优先（M0 门禁验证，失败再自研）
+- D2 Linux：不做（本期仅 Windows 验收 + macOS 构建验收）
+- D3 更新：自研 minisign 并保持 `latest.json` 契约兼容
+- D4 i18n：采用现成 crate（如 `rust-i18n`）
+- D5 旧 `ui/`：切换发布确认后删除（不长期保留）
