@@ -13,10 +13,22 @@ use gpui_kit::{AssetSource, Result, SharedString};
 pub const APP_ICON: &str = "images/app-icon.png";
 const APP_ICON_BYTES: &[u8] = include_bytes!("../../src-tauri/icons/128x128.png");
 
-// 应用额外用到的 Lucide 图标（侧栏导航）
+// 应用额外用到的 Lucide 图标（侧栏导航 + 顶栏更新入口 / 弹窗关闭）
 gpui_kit::assets::icon_assets!(
     AppIcons,
-    [House, Rocket, Network, Settings, FileText, Info, ChevronLeft, ChevronRight, ChevronDown]
+    [
+        House,
+        Rocket,
+        Network,
+        Settings,
+        FileText,
+        Info,
+        ChevronLeft,
+        ChevronRight,
+        ChevronDown,
+        CloudDownload,
+        X
+    ]
 );
 
 /// GPUI 应用资源源：先查组件默认图标，再查应用额外图标与内嵌应用图标

@@ -316,7 +316,8 @@
     "endpointHint": "Laisser vide pour utiliser GitHub officiel ; une URL miroir est possible (le miroir réécrit aussi les URLs des installeurs).",
     "skippedVersion": "Version ignorée",
     "clearSkip": "Réafficher",
-    "saveSettings": "Enregistrer les paramètres"
+    "saveSettings": "Enregistrer les paramètres",
+    "close": "Fermer"
   },
   "about": {
     "iconAlt": "Icône Watt Toolkit",
@@ -324,8 +325,7 @@
     "platform": "Plateforme",
     "dataDir": "Répertoire de données",
     "license": "Ce projet est open source sous licence GPL-3.0.",
-    "sourceLabel": "Projet d’origine :",
-    "updateWip": "La mise à jour automatique arrivera à la prochaine étape. Vous pouvez télécharger la dernière version manuellement pour l'instant."
+    "sourceLabel": "Projet d’origine :"
   },
   "shell": {
     "nav": "Navigation",

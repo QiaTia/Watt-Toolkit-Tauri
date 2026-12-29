@@ -8,6 +8,7 @@
 //! - 页面内容在 M4 逐页迁移，M3 仅以占位内容验证外壳与导航。
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::sidebar::{
@@ -22,8 +23,10 @@ use watt_service::engine::EngineStateDto;
 
 use crate::theme::ThemePref;
 use crate::ui_state;
+use crate::update::{UpdateStore, UpdateToastKind};
 use crate::views::{
     AboutPage, AcceleratorPage, HomePage, IpPoolPage, LogsPage, SettingsEvent, SettingsPage,
+    UpdateModal,
 };
 
 /// 侧栏展开宽度（对齐旧版 antd `a-layout-sider :width="208"`）
@@ -125,6 +128,10 @@ pub struct Shell {
     accelerator_page: Option<Entity<AcceleratorPage>>,
     settings_page: Option<Entity<SettingsPage>>,
     pool_page: Option<Entity<IpPoolPage>>,
+    /// 全局更新状态机（顶栏红点 / 首页横幅 / 关于页 / 设置页 / 更新弹窗共用）
+    update_store: Entity<UpdateStore>,
+    /// 全局更新弹窗（按需遮罩渲染在根节点最上层）
+    update_modal: Entity<UpdateModal>,
     _subscriptions: Vec<Subscription>,
     _appearance_sub: Subscription,
 }
@@ -182,8 +189,13 @@ impl Shell {
                 cx,
             )
         });
+        // 全局更新 store（内部负责加载更新设置与 5s 后静默自动检查）与更新弹窗视图
+        let update_store = cx.new(UpdateStore::new);
+        let update_modal = cx.new(|cx| UpdateModal::new(update_store.clone(), cx));
 
         let mut subscriptions = Vec::new();
+        // store 变化（红点 / 弹窗开合 / 检查状态）驱动外壳重绘
+        subscriptions.push(cx.observe(&update_store, |_this, _store, cx| cx.notify()));
         // 主题：立即生效 + 持久化
         subscriptions.push(cx.subscribe(
             &theme_select,
@@ -204,6 +216,7 @@ impl Shell {
                         crate::i18n::set_locale(option.code);
                         this.refresh_theme_select = true;
                         this.sync_settings_page = true;
+                        this.update_store.update(cx, |_, cx| cx.notify());
                         cx.notify();
                     }
                 }
@@ -259,6 +272,8 @@ impl Shell {
             accelerator_page: None,
             settings_page: None,
             pool_page: None,
+            update_store,
+            update_modal,
             _subscriptions: subscriptions,
             _appearance_sub: appearance_sub,
         };
@@ -272,12 +287,14 @@ impl Shell {
         match page {
             Page::About => {
                 if self.about_page.is_none() {
-                    self.about_page = Some(cx.new(|_| AboutPage::new()));
+                    let store = self.update_store.clone();
+                    self.about_page = Some(cx.new(|cx| AboutPage::new(Some(store), cx)));
                 }
             }
             Page::Home => {
                 if self.home_page.is_none() {
-                    self.home_page = Some(cx.new(HomePage::new));
+                    let store = self.update_store.clone();
+                    self.home_page = Some(cx.new(|cx| HomePage::new(store, cx)));
                 }
             }
             Page::Logs => {
@@ -299,7 +316,8 @@ impl Shell {
             }
             Page::Settings => {
                 if self.settings_page.is_none() {
-                    let page = cx.new(|cx| SettingsPage::new(window, cx));
+                    let store = self.update_store.clone();
+                    let page = cx.new(|cx| SettingsPage::new(window, cx, store));
                     // 设置页内切主题/语言：同步顶栏状态与下拉（页面本身已应用变更）
                     let sub = cx.subscribe(
                         &page,
@@ -312,6 +330,7 @@ impl Shell {
                                 SettingsEvent::LocaleChanged(_) => {
                                     this.refresh_theme_select = true;
                                     this.refresh_locale_select = true;
+                                    this.update_store.update(cx, |_, cx| cx.notify());
                                 }
                             }
                             cx.notify();
@@ -379,6 +398,16 @@ impl Shell {
         self.pool_page.as_ref()
     }
 
+    /// 全局更新状态机（无头测试断言用）
+    pub fn update_store(&self) -> &Entity<UpdateStore> {
+        &self.update_store
+    }
+
+    /// 全局更新弹窗视图（无头测试断言用）
+    pub fn update_modal(&self) -> &Entity<UpdateModal> {
+        &self.update_modal
+    }
+
     /// 切页（侧栏点击）
     pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.active != page {
@@ -418,6 +447,27 @@ impl Shell {
             .map(|p| p.read(cx).is_saving())
             .unwrap_or(false);
         let save_label = crate::i18n::t("common.save");
+        let (update_notify, update_checking) = {
+            let store = self.update_store.read(cx);
+            (store.should_notify(), store.is_checking())
+        };
+        let update_title = crate::i18n::t("update.title");
+        let update_button = Button::new("topbar-update-check")
+            .ghost()
+            .small()
+            .icon(IconName::CloudDownload)
+            .loading(update_checking)
+            .tooltip(update_title.clone())
+            .accessibility_label(update_title)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.update_store
+                    .update(cx, |store, cx| store.check_and_open(cx));
+            }));
+        let update_entry: AnyElement = if update_notify {
+            Badge::new().dot().child(update_button).into_any_element()
+        } else {
+            update_button.into_any_element()
+        };
         let pool_refreshing = self
             .pool_page
             .as_ref()
@@ -450,6 +500,7 @@ impl Shell {
                 h_flex()
                     .items_center()
                     .gap_2()
+                    .child(update_entry)
                     .when(show_save, |el| {
                         el.child(
                             Button::new("settings-save")
@@ -558,6 +609,18 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 更新模块异步结果提示（手动检查已是最新 / 失败）：统一由外壳弹出，各入口不重复布线
+        let update_toast = self
+            .update_store
+            .update(cx, |store, _| store.take_pending_toast());
+        if let Some((kind, message)) = update_toast {
+            cx.defer_in(window, move |_this, window, cx| match kind {
+                UpdateToastKind::Info => crate::widgets::toast::info(window, cx, message),
+                UpdateToastKind::Error => crate::widgets::toast::error(window, cx, message),
+            });
+        }
+        let modal_open = self.update_store.read(cx).modal_open();
+        let update_modal = self.update_modal.clone();
         // 语言/主题同步：刷新顶栏下拉显示与选中项，并把变更回灌设置页控件
         if self.refresh_theme_select || self.refresh_locale_select || self.sync_settings_page {
             let refresh_theme = self.refresh_theme_select;
@@ -600,6 +663,7 @@ impl Render for Shell {
         let brand_text = "Watt Toolkit";
 
         h_flex()
+            .relative()
             .size_full()
             .bg(background)
             .text_color(foreground)
@@ -661,5 +725,6 @@ impl Render for Shell {
                             .child(self.render_page(cx)),
                     ),
             )
+            .when(modal_open, |el| el.child(update_modal))
     }
 }

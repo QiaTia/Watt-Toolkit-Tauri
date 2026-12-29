@@ -712,6 +712,51 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 
 ### 18.4 M5 后续（待做）
 
-1. **GPUI 更新 UI**：启用关于页/设置页「检查更新」，实现 UpdateModal（版本对比/更新说明/进度/失败重试/稍后/跳过此版本/手动下载/Gatekeeper 提示）与首页 UpdateBanner/顶栏红点；接入自动检查间隔（`lastCheckAt` 落盘口径对齐 Vue）与 `UpdateProgress` 事件订阅。
+1. **GPUI 更新 UI**（已完成，见 §19）：启用关于页/设置页「检查更新」，实现 UpdateModal（版本对比/更新说明/进度/失败重试/稍后/跳过此版本/手动下载/Gatekeeper 提示）与首页 UpdateBanner/顶栏红点；接入自动检查间隔（`lastCheckAt` 落盘口径对齐 Vue）与 `UpdateProgress` 事件订阅。
 2. **打包与发布产物**：GPUI 二进制 Windows NSIS 安装器（支持 `/S /UPDATE /R /ARGS` 重启语义）、macOS `.app` + `.tar.gz` 更新包；发布脚本生成 `latest.json` 并调用 minisign 签名（建议确认全量签名携带 `version:`，届时可将 `REQUIRE_SIGNED_VERSION` 收紧为 true）；清理 `tauri.conf.json` 中旧 updater 配置。
 3. **升级链路实测**：Tauri 0.6.0 安装版 → GPUI 版真实静默升级，验证证书/设置/IP 池缓存/勾选加速项保留；完成后进入 M6。
+
+---
+
+## 十九、M5 执行记录（二）：GPUI 更新 UI（2026-12-29，`feat/gpui` 分支）
+
+### 19.1 产出
+
+| 文件 | 职责 |
+|------|------|
+| `app/src/update.rs`（新增，约 650 行） | 全局 `UpdateStore` 状态机（对齐 Vue `stores/update.ts`）：`idle/checking/upToDate/available/downloading/installing/error`；更新设置加载与 `adopt_settings` 回灌；启动后 5s 延迟自动检查（按 `autoCheck` 与间隔判断，`lastCheckAt` 落盘 `Settings/UiState.json` 的 `updateLastCheckMs`）；手动 `check`（内联提示）与 `checkAndOpen`（可用时直接开弹窗，否则检查后弹窗/弹 toast）；`install` 调用 `watt-service::update_install`（Windows `ExitForInstaller` 直接退出进程，macOS `Relaunch` 拉起新进程后 `quit`）；进度事件订阅（500ms 采样速度/剩余时间）；`skipCurrent`/`dismiss`/`closeModal`/`openModal`、Gatekeeper 脚本获取与复制标记、待弹 toast 队列；测试钩子与调试演示态 `WATT_GPUI_UPDATE_DEMO`（仅 debug 构建，release 不编译） |
+| `app/src/views/update_modal.rs`（新增，约 560 行） | 全局更新弹窗（960×640 下 620px 宽、最大高 600px、全屏遮罩）：版本对比行（当前版本 → 新版本 Tag + 发布时间）、更新源（官方源显示「官方 GitHub」）、macOS Gatekeeper 提示与脚本复制、更新说明可滚动框、下载进度条（主色，安装阶段成功色）+ 已下载/总量/速度/剩余时间 + 停引擎提示、错误块（失败标题/详情/检查更新/手动下载链接）、底部操作（稍后/跳过此版本/手动下载(macOS)/立即更新或自动更新/重试；忙碌态仅显示 loading 按钮且隐藏关闭与遮罩关闭）；2 项纯函数单测 |
+| `app/src/shell.rs` | 创建并持有 `UpdateStore` / `UpdateModal`；顶栏新增云下载图标按钮（`Badge::dot` 红点 = `shouldNotify`，`loading = isChecking`，点击 `checkAndOpen`）；根节点按 `modalOpen` 挂载弹窗遮罩层；统一冲刷更新模块的待弹 toast；创建关于/首页/设置页时注入 store；语言切换时通知 store 触发各更新 UI 重绘；新增 `update_store()` / `update_modal()` 访问器 |
+| `app/src/views/about.rs` | 「检查更新」启用（loading=isChecking，点击 `store.check(true)`）；按状态显示内联提示（检查中/已是最新/发现新版本/错误）；有可用更新时显示主按钮「查看详情」并隐藏「手动下载」，否则显示「手动下载」；移除 `about.updateWip` 占位 |
+| `app/src/views/home.rs` | 接入 `UpdateBanner`：`shouldNotify` 时顶部显示圆点 + 发现新版本文案 + 「查看详情」（开弹窗）+「稍后」（dismiss）；订阅 store 变化 |
+| `app/src/views/settings.rs` | 更新设置以 store 为单一数据源：移除自身初始加载，改为 `observe(store)` 外部变更（初始加载/弹窗跳过版本）回灌草稿与输入框；保存成功/清除跳过同步 `adopt_settings`；「检查更新」改为 `checkAndOpen` 并显示 loading；有更新时增加「查看详情」链接；错误态显示 `Alert::error`（标题「更新失败」+ 后端错误详情），非错误态显示当前版本 |
+| `app/src/ui_state.rs` | `UiState` 新增 `updateLastCheckMs`（serde 默认 0，替代 Vue `localStorage` 的 `update.lastCheckAt`）；单测更新 |
+| `app/src/assets.rs` | `AppIcons` 补充 `CloudDownload` / `X`（图标资源未内嵌时顶栏更新入口与弹窗关闭按钮会空白，截图验证发现后修复） |
+| `app/locales/*.json` | 5 语言新增 `update.close`（关闭/關閉/閉じる/Close/Fermer）；移除 5 语言 `about.updateWip` |
+| `app/tests/pages.rs` | 新增 `update_ui_banner_modal_about_and_settings_flow`（12 步）：顶栏入口、注入可用更新、首页横幅、关于页按钮切换、弹窗打开、下载中忙碌态、失败态重试/链接、跳过此版本写入设置、清跳过后 X/稍后 关闭行为、关于页已是最新态、设置页「查看详情」滚动后点击、顶栏入口点击（无服务环境落入错误态） |
+
+### 19.2 行为对齐与已知偏差
+
+- **入口行为对齐 Vue**：顶栏图标（红点提示）与设置页「检查更新」走 `checkAndOpen`（已有更新直接开弹窗；无更新/失败弹 toast 由 Shell 统一显示）；关于页「检查更新」走 `check(true)` 仅在页内显示状态提示（不弹 toast）；首页横幅与弹窗「稍后」设置会话级 `dismissed`（下次启动重新检查），「跳过此版本」持久化 `UpdateSettings.skippedVersion` 并关闭弹窗、清除提示。
+- **状态与进度**：下载阶段按钮 loading 且无关闭 X/遮罩不可关闭/无稍后/跳过/安装按钮；进度百分比：安装 100、总量未知 99（对齐 Vue），已下载/总量/速度/剩余时间按 500ms 采样；下载完成后服务层停引擎再安装，`installing` 阶段进度条成功色。
+- **安装收尾**：Windows `UpdateAction::ExitForInstaller` → 宿主直接 `std::process::exit(0)`（服务层已停引擎并还原 hosts/代理）；macOS `Relaunch` → 拉起新进程后 `quit`（旧进程退出走完整清理链路）。
+- **偏差**：
+  1. 弹窗为自绘全屏遮罩 + 620px 面板（而非 gpui-kit `Dialog`），因为 busy 态需动态隐藏关闭按钮/禁止遮罩关闭且底部按钮随状态切换；未接管 Esc 关闭（可通过 X/遮罩/稍后/跳过关闭）。
+  2. `lastCheckAt` 持久化到 `UiState.json`（`updateLastCheckMs`）而非浏览器 localStorage，保证 GPUI 与 Tauri 版 WebView 口径一致（升级后首次启动会重新检查一次）。
+  3. 设置页「更新源」等草稿仍以本页内存为编辑态，仅在 store 外部变更（初始加载/跳过/清除）时回灌，避免打断用户输入。
+
+### 19.3 验证
+
+| 检查 | 结果 |
+|------|------|
+| `cargo test -p watt-toolkit-gpui` | lib **38 passed**（新增 `update_modal` 进度/时间格式 2 项与 `update` 基础 1 项）；`tests/pages.rs` **5 passed**（新增更新 UI 全流程用例）；`tests/shell.rs` **1 passed** |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过（仅仓库原有 manifest unused dependency 提示） |
+| `cargo test --workspace --lib` | 全部通过（watt-service 49、watt-core 137、watt-toolkit-gpui 38 等） |
+| 真机截屏（gpui-kit driver，临时启用后已还原 `app/Cargo.toml`/`Cargo.lock`） | 隔离数据目录（浅色 zh-Hans / 暗色 en）：首页更新横幅 + 顶栏红点、更新弹窗（浅色/暗色）、下载进度（进度条主色修正）、错误重试态、关于页可用更新态、设置页顶部与底部更新卡片共 9 张；960×640 无横向溢出/截断；发现并修复顶栏图标与弹窗关闭图标缺失（AppIcons 补图标）及进度条默认深色填充（改为主色/成功色） |
+| 宿主机基线 | 未启停引擎/安装器；无残留进程、`ProxyEnable=0`、hosts 无 `Steam++`；临时数据/截图/脚本已清理 |
+
+### 19.4 M5 后续（待做）
+
+1. **打包与发布产物**：GPUI 二进制 Windows NSIS 安装器（支持 `/S /UPDATE /R /ARGS` 重启语义）、macOS `.app` + `.tar.gz` 更新包；发布脚本生成 `latest.json` 并调用 minisign 签名（建议确认全量签名携带 `version:`，届时可将 `REQUIRE_SIGNED_VERSION` 收紧为 true）；清理 `tauri.conf.json` 中旧 updater 配置。
+2. **升级链路实测**：Tauri 0.6.0 安装版 → GPUI 版真实静默升级，验证证书/设置/IP 池缓存/勾选加速项保留；完成后进入 M6。
+3. 可选项（人工验收）：macOS Gatekeeper 提示区与脚本复制、真实下载/安装重启链路需在 mac 真机与真实发布产物上验证；中文 IME 组字、托盘点击仍属既有待人工确认项。

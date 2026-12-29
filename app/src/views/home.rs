@@ -1,15 +1,14 @@
 //! 首页（对齐 `ui/src/views/HomePage.vue`）：
-//! 引擎状态卡（状态圆点 / 文案 / 错误信息 / 运行中显示上下行流量 1s 轮询）
-//! + 证书状态卡片 + 应用信息卡片。
-//!
-//! 更新横幅（UpdateBanner）依赖自研 updater，随 M5 接入。
+//! 更新横幅（UpdateBanner，有未跳过的可用更新时显示）+ 引擎状态卡（状态圆点 / 文案 /
+//! 错误信息 / 运行中显示上下行流量 1s 轮询）+ 证书状态卡片 + 应用信息卡片。
 
 use std::time::Duration;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::DescriptionItem;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use watt_service::app_info::AppInfo;
@@ -20,16 +19,20 @@ use super::{
     card, card_title, descriptions, engine_state_color, engine_state_label_key, format_bytes,
     hint, mono, service_call, status_dot,
 };
+use crate::update::UpdateStore;
 
 pub struct HomePage {
     state: EngineStateDto,
     stats: FlowStatsDto,
     cert: Option<CertStatusDto>,
     info: Option<AppInfo>,
+    update_store: Entity<UpdateStore>,
+    _update_sub: Subscription,
 }
 
 impl HomePage {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(update_store: Entity<UpdateStore>, cx: &mut Context<Self>) -> Self {
+        let update_sub = cx.observe(&update_store, |_, _, cx| cx.notify());
         let services = crate::services::try_services();
         let info = services.as_ref().map(|s| s.app_info());
 
@@ -116,6 +119,8 @@ impl HomePage {
             },
             cert: None,
             info,
+            update_store,
+            _update_sub: update_sub,
         }
     }
 
@@ -300,15 +305,71 @@ impl HomePage {
                 None => el.child(hint("—", cx)),
             })
     }
+
+    fn render_update_banner(&self, version: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let primary = cx.theme().primary;
+        let muted = cx.theme().muted_foreground;
+        let text = rust_i18n::t!("update.banner", version = version.as_str()).to_string();
+        let detail_label = crate::i18n::t("update.viewDetail");
+        let later_label = crate::i18n::t("update.later");
+        h_flex()
+            .id("home-update-banner")
+            .w_full()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(primary.opacity(0.4))
+            .bg(primary.opacity(0.08))
+            .child(div().size(px(8.)).rounded_full().bg(primary).flex_shrink_0())
+            .child(div().flex_1().min_w_0().text_sm().child(text))
+            .child(
+                Button::new("home-update-view-detail")
+                    .xsmall()
+                    .text()
+                    .text_color(primary)
+                    .label(detail_label.clone())
+                    .accessibility_label(detail_label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update_store
+                            .update(cx, |store, cx| store.open_modal(cx));
+                    })),
+            )
+            .child(
+                Button::new("home-update-later")
+                    .xsmall()
+                    .text()
+                    .text_color(muted)
+                    .label(later_label.clone())
+                    .accessibility_label(later_label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update_store
+                            .update(cx, |store, cx| store.dismiss(cx));
+                    })),
+            )
+    }
 }
 
 impl Render for HomePage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let banner_version = {
+            let store = self.update_store.read(cx);
+            if store.should_notify() {
+                store.info().map(|info| info.version.clone())
+            } else {
+                None
+            }
+        };
         v_flex()
             .id("page-home")
             .size_full()
             .overflow_y_scroll()
             .gap_4()
+            .when_some(banner_version, |el, version| {
+                el.child(self.render_update_banner(version, cx))
+            })
             .child(self.render_status_card(cx))
             .child(
                 h_flex()

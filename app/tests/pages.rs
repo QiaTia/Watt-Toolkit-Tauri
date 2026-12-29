@@ -1177,3 +1177,196 @@ fn ip_pool_page_renders_and_interacts(cx: &mut TestAppContext) {
     ui_state::reset_for_tests(UiState::default());
     draw(&mut cx);
 }
+
+/* ===================== M5 更新 UI（横幅 / 顶栏红点 / 弹窗 / 关于与设置入口） ===================== */
+
+use watt_service::update::UpdateInfoDto;
+use watt_toolkit_gpui::update::UpdateStatus;
+
+fn update_info(version: &str) -> UpdateInfoDto {
+    UpdateInfoDto {
+        version: version.to_string(),
+        current_version: "0.6.0".to_string(),
+        date: Some("2026-12-29T00:00:00Z".to_string()),
+        body: Some("## 更新说明\n\n- 测试条目一\n- 测试条目二".to_string()),
+        endpoint: None,
+    }
+}
+
+#[gpui_kit::test]
+fn update_ui_banner_modal_about_and_settings_flow(cx: &mut TestAppContext) {
+    let _guard = lock_page_tests();
+    reset_ui_state();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(cx, ThemePref::Auto, None);
+    });
+
+    let mut shell_slot: Option<Entity<Shell>> = None;
+    let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let view = cx.new(|cx| Shell::new(window, cx));
+        shell_slot = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let shell = shell_slot.expect("窗口构建回调应被执行");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    draw(&mut cx);
+
+    let store = shell.read_with(&cx, |s, _| s.update_store().clone());
+
+    /* 1. 初始 idle：顶栏更新入口存在；无更新提示、无横幅 */
+    assert_label(&mut cx, &i18n::t("update.title"), true);
+    assert!(!store.read_with(&cx, |s, _| s.should_notify()));
+    assert!(!store.read_with(&cx, |s, _| s.is_checking()));
+    assert_eq!(store.read_with(&cx, |s, _| s.status()), UpdateStatus::Idle);
+
+    /* 2. 注入可用更新：首页显示 UpdateBanner（文案/查看详情/稍后） */
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| {
+            s.set_available_for_tests(update_info("9.9.9"), cx);
+        });
+    });
+    draw(&mut cx);
+    assert!(store.read_with(&cx, |s, _| s.should_notify()));
+    click_label(&mut cx, "首页");
+    draw(&mut cx);
+    assert_label(&mut cx, &i18n::t("update.viewDetail"), true);
+    assert_label(&mut cx, &i18n::t("update.later"), true);
+
+    /* 3. 关于页：可用更新时显示「检查更新」+「查看详情」，隐藏「手动下载」 */
+    click_label(&mut cx, "关于");
+    draw(&mut cx);
+    assert_label(&mut cx, &i18n::t("update.checkNow"), true);
+    assert_label(&mut cx, &i18n::t("update.viewDetail"), true);
+    assert_label(&mut cx, &i18n::t("update.manualDownload"), false);
+
+    /* 4. 点击「查看详情」打开全局更新弹窗：标题/版本/更新源/说明/按钮 */
+    click_label(&mut cx, &i18n::t("update.viewDetail"));
+    draw(&mut cx);
+    assert!(store.read_with(&cx, |s, _| s.modal_open()));
+    assert_label(&mut cx, &i18n::t("update.close"), true);
+    assert_label(&mut cx, &i18n::t("update.installNow"), true);
+    assert_label(&mut cx, &i18n::t("update.skipVersion"), true);
+    assert_label(&mut cx, &i18n::t("update.later"), true);
+    assert_label(&mut cx, &i18n::t("update.manualDownload"), false);
+
+    /* 5. 下载中：显示进度与忙碌态，隐藏稍后/跳过/安装/关闭（不可关闭） */
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| {
+            s.set_progress_for_tests(
+                5 * 1024 * 1024,
+                Some(10 * 1024 * 1024),
+                1024.0 * 1024.0,
+                Some(5),
+                cx,
+            );
+        });
+    });
+    draw(&mut cx);
+    assert!(store.read_with(&cx, |s, _| s.is_busy()));
+    assert_label(&mut cx, &i18n::t("update.installNow"), false);
+    assert_label(&mut cx, &i18n::t("update.skipVersion"), false);
+    assert_label(&mut cx, &i18n::t("update.close"), false);
+    assert_label(&mut cx, &i18n::t("update.later"), false);
+    assert_label(&mut cx, &i18n::t("update.downloading"), true);
+
+    /* 6. 失败态：显示重试 + 检查更新/手动下载链接；隐藏立即更新 */
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| {
+            s.set_status_for_tests(UpdateStatus::Error, Some("测试错误".into()), cx);
+        });
+    });
+    draw(&mut cx);
+    assert_label(&mut cx, &i18n::t("update.retry"), true);
+    assert_label(&mut cx, &i18n::t("update.installNow"), false);
+    assert_label(&mut cx, &i18n::t("update.checkNow"), true);
+    assert_label(&mut cx, &i18n::t("update.manualDownload"), true);
+    assert_label(&mut cx, &i18n::t("update.skipVersion"), true);
+
+    /* 7. 跳过此版本：关闭弹窗、写入 skippedVersion、横幅与红点消失 */
+    click_label(&mut cx, &i18n::t("update.skipVersion"));
+    draw(&mut cx);
+    assert!(!store.read_with(&cx, |s, _| s.modal_open()));
+    assert_eq!(
+        store.read_with(&cx, |s, _| s.settings().skipped_version.clone()),
+        Some("9.9.9".to_string())
+    );
+    assert!(!store.read_with(&cx, |s, _| s.should_notify()));
+    assert_eq!(store.read_with(&cx, |s, _| s.status()), UpdateStatus::Idle);
+    assert_label(&mut cx, &i18n::t("update.installNow"), false);
+
+    /* 8. 清除跳过后重新可用：弹窗 X 关闭不设置 dismissed（横幅仍提示） */
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| {
+            let mut settings = s.settings().clone();
+            settings.skipped_version = None;
+            s.adopt_settings(settings, cx);
+            s.set_available_for_tests(update_info("9.9.9"), cx);
+        });
+        store.update(cx, |s, cx| s.open_modal(cx));
+    });
+    draw(&mut cx);
+    assert!(store.read_with(&cx, |s, _| s.modal_open()));
+    click_label(&mut cx, &i18n::t("update.close"));
+    draw(&mut cx);
+    assert!(!store.read_with(&cx, |s, _| s.modal_open()));
+    assert!(store.read_with(&cx, |s, _| s.should_notify()));
+
+    /* 9. 「稍后」：关闭弹窗且本次会话不再提示 */
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| s.open_modal(cx));
+    });
+    draw(&mut cx);
+    click_label(&mut cx, &i18n::t("update.later"));
+    draw(&mut cx);
+    assert!(!store.read_with(&cx, |s, _| s.modal_open()));
+    assert!(!store.read_with(&cx, |s, _| s.should_notify()));
+
+    /* 10. 关于页无更新/已是新版本：显示「手动下载」、隐藏「查看详情」 */
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| {
+            s.set_available_for_tests(update_info("9.9.9"), cx);
+            s.set_status_for_tests(UpdateStatus::UpToDate, None, cx);
+        });
+    });
+    draw(&mut cx);
+    assert_label(&mut cx, &i18n::t("update.viewDetail"), false);
+    assert_label(&mut cx, &i18n::t("update.manualDownload"), true);
+
+    /* 11. 设置页更新卡：有可用更新时出现「查看详情」，点击可打开弹窗 */
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| {
+            s.set_available_for_tests(update_info("9.9.9"), cx);
+        });
+    });
+    click_label(&mut cx, "设置");
+    draw(&mut cx);
+    scroll_window(&mut cx, -1600.0);
+    draw(&mut cx);
+    assert_label(&mut cx, &i18n::t("update.viewDetail"), true);
+    click_label(&mut cx, &i18n::t("update.viewDetail"));
+    draw(&mut cx);
+    assert!(store.read_with(&cx, |s, _| s.modal_open()));
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| s.close_modal(cx));
+    });
+    draw(&mut cx);
+    assert!(!store.read_with(&cx, |s, _| s.modal_open()));
+
+    /* 12. 顶栏入口点击（无服务环境）：非可用态触发检查并落入错误态 */
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| {
+            s.set_status_for_tests(UpdateStatus::UpToDate, None, cx);
+        });
+    });
+    draw(&mut cx);
+    click_label(&mut cx, &i18n::t("update.title"));
+    draw(&mut cx);
+    assert_eq!(store.read_with(&cx, |s, _| s.status()), UpdateStatus::Error);
+    assert!(store
+        .read_with(&cx, |s, _| s.error().unwrap_or("").contains("更新服务")));
+
+    i18n::set_locale("zh-Hans");
+    ui_state::reset_for_tests(UiState::default());
+    draw(&mut cx);
+}

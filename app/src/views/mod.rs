@@ -1,4 +1,5 @@
-//! M4 页面视图：`about` / `home` / `logs` / `accelerator` / `settings` / `ip_pool`。
+//! M4 页面视图：`about` / `home` / `logs` / `accelerator` / `settings` / `ip_pool`；
+//! M5 新增全局更新弹窗 `update_modal`。
 //!
 //! 约定：
 //! - 每个页面是一个独立的 GPUI `Entity`（由 `Shell` 按需创建并缓存，切页不丢状态）；
@@ -12,6 +13,7 @@ pub mod home;
 pub mod ip_pool;
 pub mod logs;
 pub mod settings;
+pub mod update_modal;
 
 use std::future::Future;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,6 +35,7 @@ pub use home::HomePage;
 pub use ip_pool::IpPoolPage;
 pub use logs::LogsPage;
 pub use settings::{SettingsEvent, SettingsPage};
+pub use update_modal::UpdateModal;
 
 /// 在服务 tokio 运行时上执行异步任务并等待结果。
 ///

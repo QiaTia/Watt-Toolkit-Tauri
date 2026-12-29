@@ -34,8 +34,10 @@ use watt_service::cert::{CertStatusDto, CertificateInfo, TrustDiagnostics};
 use watt_service::engine::EngineStateDto;
 
 use super::about::RELEASE_PAGE_URL;
+use crate::update::UpdateStatus;
 use super::{card, card_title, descriptions, format_datetime, hint, mono, service_call};
 use crate::theme::ThemePref;
+use crate::update::UpdateStore;
 use crate::widgets::confirm::{confirm, ConfirmOptions};
 
 /// 默认 DoH 端点（与 Rust `DEFAULT_DOH_ADDRESS` 一致）
@@ -66,7 +68,6 @@ const COL3: Pixels = px(200.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToastKind {
-    Info,
     Success,
     Warning,
     Error,
@@ -201,6 +202,13 @@ fn parse_interval(value: &str) -> u64 {
 }
 
 /// 可空字符串：空串写回 `null`
+fn same_update_settings(a: &UpdateSettings, b: &UpdateSettings) -> bool {
+    a.auto_check == b.auto_check
+        && a.check_interval_hours == b.check_interval_hours
+        && a.endpoint == b.endpoint
+        && a.skipped_version == b.skipped_version
+}
+
 fn nullable_from_input(value: &str) -> Option<String> {
     if value.is_empty() {
         None
@@ -241,7 +249,6 @@ fn export_ca_to_downloads(pem: &str) -> Result<String, String> {
 
 fn show_toast(kind: ToastKind, message: String, window: &mut Window, cx: &mut App) {
     match kind {
-        ToastKind::Info => crate::widgets::toast::info(window, cx, message),
         ToastKind::Success => crate::widgets::toast::success(window, cx, message),
         ToastKind::Warning => crate::widgets::toast::warning(window, cx, message),
         ToastKind::Error => crate::widgets::toast::error(window, cx, message),
@@ -310,7 +317,9 @@ pub struct SettingsPage {
     diagnostics: Option<TrustDiagnostics>,
 
     // 更新
+    update_store: Entity<UpdateStore>,
     update_settings: UpdateSettings,
+    last_synced_update: UpdateSettings,
     update_saving: bool,
     update_interval: Entity<InputState>,
     update_endpoint: Entity<InputState>,
@@ -321,18 +330,24 @@ pub struct SettingsPage {
     pending_toasts: Vec<(ToastKind, String)>,
     /// 异步加载完成后，下一帧把数据回填到各输入框 / 下拉框（需要 Window）
     sync_controls: bool,
+    /// 更新设置被外部（UpdateStore 初始加载 / 弹窗跳过版本）变更后，下一帧刷新更新表单输入框
+    sync_update_inputs: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
 
 impl SettingsPage {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        update_store: Entity<UpdateStore>,
+    ) -> Self {
         let state = crate::ui_state::current();
         let theme_pref = ThemePref::parse(&state.theme_mode);
         let locale = crate::i18n::current();
         let default_settings = ProxySettings::default();
-        let default_update = UpdateSettings::default();
+        let default_update = update_store.read(cx).settings().clone();
 
         let language_select = cx.new(|cx| {
             SelectState::new(
@@ -407,7 +422,9 @@ impl SettingsPage {
             cert_busy: false,
             diagnosing: false,
             diagnostics: None,
-            update_settings: default_update,
+            update_store,
+            update_settings: default_update.clone(),
+            last_synced_update: default_update,
             update_saving: false,
             update_interval,
             update_endpoint,
@@ -415,6 +432,7 @@ impl SettingsPage {
             locale,
             pending_toasts: Vec::new(),
             sync_controls: false,
+            sync_update_inputs: false,
             _subscriptions: Vec::new(),
         };
 
@@ -558,6 +576,19 @@ impl SettingsPage {
         );
         this._subscriptions.push(sub);
 
+        // 更新 store 的设置为单一真源：初始加载 / 弹窗跳过版本后回灌本页草稿与输入框
+        let store_handle = this.update_store.clone();
+        let set_update_store_sub = cx.observe(&store_handle, |this, store, cx| {
+            let latest = store.read(cx).settings().clone();
+            if !same_update_settings(&latest, &this.last_synced_update) {
+                this.last_synced_update = latest.clone();
+                this.update_settings = latest;
+                this.sync_update_inputs = true;
+                cx.notify();
+            }
+        });
+        this._subscriptions.push(set_update_store_sub);
+
         this.spawn_host_tasks(cx);
         this
     }
@@ -594,7 +625,8 @@ impl SettingsPage {
         })
         .detach();
 
-        // 初始加载：代理设置 + 引擎状态 + 证书状态/信息 + 更新设置
+        // 初始加载：代理设置 + 引擎状态 + 证书状态/信息
+        // （更新设置由 UpdateStore 统一加载，再经上面的 observe 回灌本页草稿与输入框）
         cx.spawn(async move |this, cx| {
             let res = service_call({
                 let s = services.clone();
@@ -606,12 +638,11 @@ impl SettingsPage {
                         Ok(st) if st.installed => s.cert_get_info().await.ok(),
                         _ => None,
                     };
-                    let update = s.update_get_settings();
-                    (settings, state, cert_status, cert_info, update)
+                    (settings, state, cert_status, cert_info)
                 }
             })
             .await;
-            let Some((settings, state, cert_status, cert_info, update)) = res else {
+            let Some((settings, state, cert_status, cert_info)) = res else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -631,9 +662,6 @@ impl SettingsPage {
                         this.cert_info = cert_info;
                     }
                     Err(e) => tracing::warn!("读取证书状态失败: {e}"),
-                }
-                if let Ok(update) = update {
-                    this.update_settings = update;
                 }
                 this.sync_controls = true;
                 cx.notify();
@@ -693,6 +721,18 @@ impl SettingsPage {
         self.language_select.update(cx, |st, cx| {
             st.set_selected_index(Some(IndexPath::new(locale_idx)), window, cx);
         });
+        cx.notify();
+    }
+
+    /// 回填更新设置输入框（UpdateStore 初始加载 / 弹窗跳过版本后）
+    fn apply_update_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let u = self.update_settings.clone();
+        let interval = u.check_interval_hours.to_string();
+        let endpoint = u.endpoint.unwrap_or_default();
+        self.update_interval
+            .update(cx, |st, cx| st.set_value(interval, window, cx));
+        self.update_endpoint
+            .update(cx, |st, cx| st.set_value(endpoint, window, cx));
         cx.notify();
     }
 
@@ -1259,12 +1299,18 @@ impl SettingsPage {
         self.update_saving = true;
         cx.notify();
         let settings = self.update_settings.clone();
+        let settings_to_save = settings.clone();
         cx.spawn(async move |this, cx| {
-            let res = service_call(async move { services.update_save_settings(settings) }).await;
+            let res =
+                service_call(async move { services.update_save_settings(settings_to_save) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.update_saving = false;
                 match res {
                     Some(Ok(())) => {
+                        this.last_synced_update = settings.clone();
+                        this.update_store.update(cx, |store, cx| {
+                            store.adopt_settings(settings.clone(), cx);
+                        });
                         if show_success {
                             this.push_toast(
                                 ToastKind::Success,
@@ -1292,17 +1338,18 @@ impl SettingsPage {
 
     pub fn clear_skipped_version(&mut self, cx: &mut Context<Self>) {
         self.update_settings.skipped_version = None;
+        self.last_synced_update = self.update_settings.clone();
+        let settings = self.update_settings.clone();
+        self.update_store.update(cx, |store, cx| {
+            store.adopt_settings(settings, cx);
+        });
         self.save_update_settings(false, cx);
         cx.notify();
     }
 
     fn check_update_now(&mut self, cx: &mut Context<Self>) {
-        // 自研 updater 属 M5：当前给出明确提示（与关于页「检查更新」占位一致）
-        self.push_toast(
-            ToastKind::Info,
-            crate::i18n::t("about.updateWip"),
-            cx,
-        );
+        self.update_store
+            .update(cx, |store, cx| store.check_and_open(cx));
     }
 
     fn push_toast(&mut self, kind: ToastKind, message: String, cx: &mut Context<Self>) {
@@ -1340,8 +1387,10 @@ impl SettingsPage {
 
     #[doc(hidden)]
     pub fn set_update_for_tests(&mut self, settings: UpdateSettings, cx: &mut Context<Self>) {
-        self.update_settings = settings;
+        self.update_settings = settings.clone();
+        self.last_synced_update = settings;
         self.sync_controls = true;
+        self.sync_update_inputs = true;
         cx.notify();
     }
 
@@ -2002,6 +2051,16 @@ impl SettingsPage {
         let save_label = crate::i18n::t("update.saveSettings");
         let check_label = crate::i18n::t("update.checkNow");
         let manual_label = crate::i18n::t("update.manualDownload");
+        let detail_label = crate::i18n::t("update.viewDetail");
+        let (checking, has_update, store_error) = {
+            let store = self.update_store.read(cx);
+            let error = if store.status() == UpdateStatus::Error {
+                store.error().map(str::to_owned)
+            } else {
+                None
+            };
+            (store.is_checking(), store.has_update(), error)
+        };
 
         let auto_switch = Switch::new("update-auto-check")
             .checked(self.update_settings.auto_check)
@@ -2085,10 +2144,23 @@ impl SettingsPage {
                 )
                 .child(
                     Button::new("update-check-now")
+                        .loading(checking)
                         .label(check_label.clone())
                         .accessibility_label(check_label)
                         .on_click(cx.listener(|this, _, _, cx| this.check_update_now(cx))),
                 )
+                .when(has_update, |el| {
+                    el.child(
+                        Button::new("update-view-detail")
+                            .link()
+                            .label(detail_label.clone())
+                            .accessibility_label(detail_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.update_store
+                                    .update(cx, |store, cx| store.open_modal(cx));
+                            })),
+                    )
+                })
                 .child(
                     Button::new("update-manual-download")
                         .link()
@@ -2102,16 +2174,24 @@ impl SettingsPage {
                 ),
         );
 
-        let version = self.app_version.as_deref().unwrap_or("—");
-        card_el.child(
-            div()
-                .text_xs()
-                .line_height(relative(1.7))
-                .text_color(muted)
-                .child(
-                    rust_i18n::t!("update.currentVersion", version = version).to_string(),
-                ),
-        )
+        if let Some(err) = store_error {
+            card_el = card_el.child(
+                Alert::error("update-settings-error", err)
+                    .title(crate::i18n::t("update.failed")),
+            );
+        } else {
+            let version = self.app_version.as_deref().unwrap_or("—");
+            card_el = card_el.child(
+                div()
+                    .text_xs()
+                    .line_height(relative(1.7))
+                    .text_color(muted)
+                    .child(
+                        rust_i18n::t!("update.currentVersion", version = version).to_string(),
+                    ),
+            );
+        }
+        card_el
     }
 }
 
@@ -2122,6 +2202,12 @@ impl Render for SettingsPage {
             self.sync_controls = false;
             cx.defer_in(window, |this, window, cx| {
                 this.apply_controls(window, cx);
+            });
+        }
+        if self.sync_update_inputs {
+            self.sync_update_inputs = false;
+            cx.defer_in(window, |this, window, cx| {
+                this.apply_update_inputs(window, cx);
             });
         }
         // 外部（顶栏 / 其它入口）切换语言但未走 sync 时兜底刷新

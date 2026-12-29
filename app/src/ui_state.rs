@@ -24,6 +24,8 @@ pub struct UiState {
     pub sidebar_collapsed: bool,
     /// 加速页分组展开态（None = 尚未保存，按云端 `show`/已勾选计算默认值）
     pub accel_active_groups: Option<Vec<String>>,
+    /// 上次检查更新的 Unix 毫秒时间戳（对齐 Vue `localStorage['update.lastCheckAt']`）
+    pub update_last_check_ms: u64,
 }
 
 impl Default for UiState {
@@ -33,6 +35,7 @@ impl Default for UiState {
             locale: "zh-Hans".into(),
             sidebar_collapsed: false,
             accel_active_groups: None,
+            update_last_check_ms: 0,
         }
     }
 }
@@ -145,6 +148,7 @@ mod tests {
             locale: "en".into(),
             sidebar_collapsed: true,
             accel_active_groups: Some(vec!["github".into(), "steam".into()]),
+            update_last_check_ms: 1_700_000_000_000,
         };
         save_to(&dir, &state).expect("save");
         assert_eq!(load_from(&dir), state);
@@ -154,6 +158,7 @@ mod tests {
         assert!(text.contains("\"themeMode\""), "实际内容: {text}");
         assert!(text.contains("\"sidebarCollapsed\""));
         assert!(text.contains("\"accelActiveGroups\""));
+        assert!(text.contains("\"updateLastCheckMs\""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

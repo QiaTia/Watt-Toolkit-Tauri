@@ -316,7 +316,8 @@
     "endpointHint": "空欄の場合は公式 GitHub を使用します。ミラー URL も指定できます（ミラーはインストーラの URL も書き換えます）。",
     "skippedVersion": "スキップしたバージョン",
     "clearSkip": "表示を再開",
-    "saveSettings": "更新設定を保存"
+    "saveSettings": "更新設定を保存",
+    "close": "閉じる"
   },
   "about": {
     "iconAlt": "Watt Toolkit アイコン",
@@ -324,8 +325,7 @@
     "platform": "プラットフォーム",
     "dataDir": "データディレクトリ",
     "license": "本プロジェクトは GPL-3.0 ライセンスでオープンソースとして公開されています。",
-    "sourceLabel": "元プロジェクト：",
-    "updateWip": "自動更新は次のマイルストーンで有効になります。現在は手動で最新版をダウンロードできます。"
+    "sourceLabel": "元プロジェクト："
   },
   "shell": {
     "nav": "ナビゲーション",

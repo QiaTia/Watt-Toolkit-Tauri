@@ -316,7 +316,8 @@
     "endpointHint": "Leave empty to use the official GitHub source; a mirror URL can be used in mainland China (the mirror rewrites installer URLs too).",
     "skippedVersion": "Skipped version",
     "clearSkip": "Show again",
-    "saveSettings": "Save update settings"
+    "saveSettings": "Save update settings",
+    "close": "Close"
   },
   "about": {
     "iconAlt": "Watt Toolkit icon",
@@ -324,8 +325,7 @@
     "platform": "Platform",
     "dataDir": "Data Directory",
     "license": "This project is open source under the GPL-3.0 license.",
-    "sourceLabel": "Original project:",
-    "updateWip": "Auto-update is coming in the next milestone. You can download the latest version manually for now."
+    "sourceLabel": "Original project:"
   },
   "shell": {
     "nav": "Navigation",

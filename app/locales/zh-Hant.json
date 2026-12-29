@@ -316,7 +316,8 @@
     "endpointHint": "留空使用官方 GitHub 來源；可填寫鏡像位址（鏡像會一併改寫安裝檔下載位址）。",
     "skippedVersion": "已跳過的版本",
     "clearSkip": "恢復提示",
-    "saveSettings": "儲存更新設定"
+    "saveSettings": "儲存更新設定",
+    "close": "關閉"
   },
   "about": {
     "iconAlt": "Watt Toolkit 圖示",
@@ -324,8 +325,7 @@
     "platform": "平台",
     "dataDir": "資料目錄",
     "license": "本專案基於 GPL-3.0 授權條款開源。",
-    "sourceLabel": "原專案：",
-    "updateWip": "自動更新功能將在下一里程碑啟用，目前可先手動下載新版本。"
+    "sourceLabel": "原專案："
   },
   "shell": {
     "nav": "導覽",
