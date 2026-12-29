@@ -21,7 +21,7 @@ import type {
 const { t } = useI18n();
 const pool = useIpPoolStore();
 // 由 <a-app>（App.vue）提供的上下文创建，跟随全局主题
-const { message } = AntApp.useApp();
+const { message, modal } = AntApp.useApp();
 
 /** 版本内置备用池（编译期常量，只读）：动态池无命中时的兜底候选 */
 const builtin = ref<BuiltinPoolGroup[]>([]);
@@ -202,10 +202,11 @@ onUnmounted(() => {
 /* ===================== 列表 ===================== */
 
 const columns = computed(() => [
-  { key: 'host', title: t('pool.colHost') },
-  { key: 'count', title: t('pool.colIps'), width: 100 },
+  // 第一列固定宽度并由 bodyCell 负责省略号 + 悬浮提示，避免长域名把「最近刷新」「操作」挤变形
+  { key: 'host', title: t('pool.colHost'), width: 300 },
+  { key: 'count', title: t('pool.colIps'), width: 90 },
   { key: 'refreshed', title: t('pool.colRefreshed'), width: 170 },
-  { key: 'actions', title: t('pool.colActions'), width: 260, align: 'right' as const },
+  { key: 'actions', title: t('pool.colActions'), width: 120, align: 'right' as const },
 ]);
 
 /** 内置备用池列表列（只读） */
@@ -301,6 +302,28 @@ async function clearAll(): Promise<void> {
   if (ok) void message.success(t('pool.cleared'));
 }
 
+/** 行操作「更多」菜单：探测 / 从 DNS 刷新 / 删除 */
+function onRowAction(info: { key: string | number }, record: IpPoolDomain): void {
+  const key = String(info.key);
+  if (key === 'probe') {
+    void probeHost(record.host);
+    return;
+  }
+  if (key === 'refresh') {
+    void refreshHost(record.host);
+    return;
+  }
+  if (key === 'remove') {
+    modal.confirm({
+      title: t('pool.removeConfirm', { host: record.host }),
+      okText: t('pool.remove'),
+      cancelText: t('pool.cancel'),
+      okButtonProps: { danger: true },
+      onOk: () => removeHost(record.host),
+    });
+  }
+}
+
 /* ===================== 编辑弹窗 ===================== */
 
 const editorOpen = ref(false);
@@ -393,11 +416,13 @@ async function submitEditor(): Promise<void> {
         :pagination="false"
         :columns="columns"
         :data-source="pool.domains"
-        class="pool-table"
+        class="pool-table pool-table-main"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'host'">
-            <span class="mono host">{{ record.host }}</span>
+            <a-tooltip :title="record.host" placement="topLeft">
+              <span class="mono host ellipsis">{{ record.host }}</span>
+            </a-tooltip>
           </template>
           <template v-else-if="column.key === 'count'">
             <a-tag :color="record.ips.length ? 'blue' : 'default'">{{ record.ips.length }}</a-tag>
@@ -406,34 +431,23 @@ async function submitEditor(): Promise<void> {
             <span class="refreshed">{{ formatTime(record.refreshedAtMs) }}</span>
           </template>
           <template v-else-if="column.key === 'actions'">
-            <a-space :size="4">
+            <a-space :size="0">
               <a-button size="small" type="link" @click="openEdit(record as IpPoolDomain)">
                 {{ $t('pool.edit') }}
               </a-button>
-              <a-button
-                size="small"
-                type="link"
-                :loading="pool.isBusy(record.host)"
-                @click="probeHost(record.host)"
-              >
-                {{ $t('pool.probe') }}
-              </a-button>
-              <a-button
-                size="small"
-                type="link"
-                :loading="pool.isBusy(record.host)"
-                @click="refreshHost(record.host)"
-              >
-                {{ $t('pool.refreshHost') }}
-              </a-button>
-              <a-popconfirm
-                :title="$t('pool.removeConfirm', { host: record.host })"
-                :ok-text="$t('pool.remove')"
-                :cancel-text="$t('pool.cancel')"
-                @confirm="removeHost(record.host)"
-              >
-                <a-button size="small" type="link" danger>{{ $t('pool.remove') }}</a-button>
-              </a-popconfirm>
+              <a-dropdown :trigger="['click']" placement="bottomRight">
+                <a-button size="small" type="link" :loading="pool.isBusy(record.host)">
+                  {{ $t('pool.more') }}
+                  <DownOutlined />
+                </a-button>
+                <template #overlay>
+                  <a-menu @click="onRowAction($event, record as IpPoolDomain)">
+                    <a-menu-item key="probe">{{ $t('pool.probe') }}</a-menu-item>
+                    <a-menu-item key="refresh">{{ $t('pool.refreshHost') }}</a-menu-item>
+                    <a-menu-item key="remove" danger>{{ $t('pool.remove') }}</a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
             </a-space>
           </template>
         </template>
@@ -748,6 +762,12 @@ async function submitEditor(): Promise<void> {
   margin-top: 14px;
 }
 
+/* 主表格固定列宽：域名列超长时省略，避免把「最近刷新」「操作」两列挤成多行 */
+.pool-table-main :deep(table) {
+  table-layout: fixed;
+  width: 100%;
+}
+
 .pool-empty {
   margin: 28px 0 16px;
 }
@@ -756,9 +776,18 @@ async function submitEditor(): Promise<void> {
   font-weight: 600;
 }
 
+/* 单行省略：配合列宽 + a-tooltip 悬浮查看完整域名 */
+.ellipsis {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .refreshed {
   font-size: 12px;
   color: var(--text-secondary, rgba(0, 0, 0, 0.45));
+  white-space: nowrap;
 }
 
 /* 社区源失败提示：与上方按钮组拉开距离，避免贴在状态文字上 */

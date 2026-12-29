@@ -255,6 +255,7 @@ const fr: Schema = {
     colPattern: 'Motif',
     colNote: 'Notes',
     edit: 'Modifier',
+    more: 'Plus',
     probe: 'Tester',
     refreshHost: 'Re-résoudre',
     remove: 'Supprimer',
@@ -338,7 +339,7 @@ const fr: Schema = {
     installing: "Installation en cours, l'application va redémarrer automatiquement…",
     remaining: '{time} restantes',
     stopHint:
-      "Le moteur d'accélération sera arrêté au préalable, en restaurant hosts, le proxy système et le proxy du terminal.",
+      "Le moteur d'accélération est arrêté une fois le téléchargement terminé, juste avant l'installation, en restaurant hosts, le proxy système et le proxy du terminal.",
     failed: 'Échec de la mise à jour',
     manualDownload: 'Téléchargement manuel',
     later: 'Plus tard',

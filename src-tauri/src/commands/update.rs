@@ -6,8 +6,10 @@
 //! - **不能依赖 `endpoints` 数组做回退**：官方语义是「仅非 2XX 才试下一个」，
 //!   而 GitHub 不可达通常表现为超时/连接重置，不会自动落到下一个源。这里逐个
 //!   用单 endpoint 构造 updater 并设短超时，捕获错误后再试下一个。
-//! - **安装前必须停引擎**：hosts 仍在劫持态就退出会留下「域名指向 127.0.0.1
-//!   但无人监听 443」的全网黑洞，比更新失败严重得多。
+//! - **安装前必须停引擎，但下载期间不能停**：先下载（System/PAC 模式下走加速链路，
+//!   提前停引擎会让依赖代理的网络直接下载失败），下载完成后再停引擎还原
+//!   hosts / 系统代理 / 终端代理，最后才安装；hosts 仍在劫持态就退出会留下
+//!   「域名指向 127.0.0.1 但无人监听 443」的全网黑洞，比更新失败严重得多。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -283,9 +285,7 @@ pub async fn update_install(
         }
     };
 
-    // 重检拿 Update：引擎若仍在运行，find_update 可经引擎代理访问更新源；随后停引擎再下载。
-    // 注意下载阶段引擎已停，安装包地址必须「直连 / 镜像」可达——代理回退只对检查有效，
-    // 仅能经代理访问 GitHub 的网络请配置镜像源（见 doc/auto-update-plan.md 方案 B）。
+    // 重检拿 Update：引擎若仍在运行，find_update 可经引擎代理访问更新源。
     let Some((update, _)) = find_update(&app, &state, custom.as_deref()).await? else {
         return Err("没有可用的新版本".to_string());
     };
@@ -300,16 +300,16 @@ pub async fn update_install(
         }
     }
 
-    stop_engine_before_install(&app, &state).await;
-
+    // 1) 先下载更新包：此时引擎仍在运行，System/PAC 模式下下载走加速链路。
+    //    不能在下载前停引擎——需要代理才能访问 GitHub 的网络会直接下载失败。
     let emitter = app.clone();
     let downloaded = Arc::new(AtomicU64::new(0));
     let last_emit = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&downloaded);
     // 单调时钟节流：Instant 不会倒退，不受系统时钟回拨影响
     let start = Instant::now();
-    let result = update
-        .download_and_install(
+    let bytes = update
+        .download(
             move |chunk, total| {
                 let done = counter.fetch_add(chunk as u64, Ordering::Relaxed) + chunk as u64;
                 let now = start.elapsed().as_millis() as u64;
@@ -330,27 +330,30 @@ pub async fn update_install(
             },
             || {},
         )
-        .await;
+        .await
+        .map_err(|e| format!("下载更新包失败: {e}"))?;
 
-    match result {
-        Ok(()) => {
-            let _ = app.emit(
-                UPDATE_PROGRESS_EVENT,
-                UpdateProgressDto {
-                    stage: "installing",
-                    downloaded: downloaded.load(Ordering::Relaxed),
-                    total: None,
-                },
-            );
-            // Windows NSIS 安装器自行接管并重启；macOS / Linux 插件只替换文件，
-            // 需显式 relaunch 才能运行新版本（tauri-plugin-updater 文档明确）。
-            if !cfg!(target_os = "windows") {
-                app.restart();
-            }
-            Ok(())
-        }
-        Err(e) => Err(format!("下载或安装失败: {e}")),
+    // 2) 下载完成后、安装前才停引擎：hosts / 系统代理 / 终端代理必须全部还原，
+    //    否则安装器接管退出后重启会留下「域名指向 127.0.0.1 但无人监听」的黑洞。
+    stop_engine_before_install(&app, &state).await;
+
+    let _ = app.emit(
+        UPDATE_PROGRESS_EVENT,
+        UpdateProgressDto {
+            stage: "installing",
+            downloaded: downloaded.load(Ordering::Relaxed),
+            total: None,
+        },
+    );
+
+    // 3) 安装：Windows 下安装器接管后进程会退出
+    update.install(&bytes).map_err(|e| format!("安装失败: {e}"))?;
+
+    // macOS / Linux 插件只替换文件，需显式 relaunch 才能运行新版本
+    if !cfg!(target_os = "windows") {
+        app.restart();
     }
+    Ok(())
 }
 
 /// 读取更新设置

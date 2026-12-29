@@ -249,6 +249,7 @@ const en: Schema = {
     colPattern: 'Pattern',
     colNote: 'Notes',
     edit: 'Edit',
+    more: 'More',
     probe: 'Probe',
     refreshHost: 'Re-resolve',
     remove: 'Delete',
@@ -329,7 +330,7 @@ const en: Schema = {
     installing: 'Installing, the app will restart automatically…',
     remaining: '{time} remaining',
     stopHint:
-      'The accelerator engine will be stopped first, restoring hosts, system proxy and terminal proxy settings.',
+      'The accelerator engine is stopped after the download completes, right before installation, restoring hosts, system proxy and terminal proxy settings.',
     failed: 'Update failed',
     manualDownload: 'Manual download',
     later: 'Later',
