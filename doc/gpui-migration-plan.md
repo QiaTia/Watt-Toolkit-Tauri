@@ -393,7 +393,7 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 
 | 命令 | 原因 | 计划 |
 |------|------|------|
-| `update_check` / `update_install` | 依赖 `tauri-plugin-updater`（minisign 校验、多源回退、平台安装） | M5 自研 updater 时整体下沉 `watt-service::update`（`parse_endpoint` / `UpdateInfoDto` / 设置读写已先下沉） |
+| `update_check` / `update_install` | 依赖 `tauri-plugin-updater`（minisign 校验、多源回退、平台安装） | **M5(一) 已完成**：整体下沉 `watt-service::update` 并移除 `tauri-plugin-updater` 依赖（见 §18）；`open_external` 仍在宿主 |
 | `open_external` | 依赖 `tauri-plugin-opener` | URL 白名单校验已下沉 `watt_service::update::validate_external_url`；GPUI 侧用 `open` crate |
 
 ### 11.4 待人工验证 / 遗留
@@ -672,3 +672,46 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 
 1. **更新与分发**：自研 minisign updater、`update_check/update_install/open_external` 迁入 GPUI、UpdateModal / Banner、三端安装器、Tauri 0.6.0 → GPUI 静默升级演练。
 2. **稳定与切换**：全量回归、性能实测、删除 `ui/`（M6）。
+
+---
+
+## 十八、M5 执行记录（一）：自研 minisign updater（2026-12-29，`feat/gpui` 分支）
+
+### 18.1 产出
+
+| 文件 | 职责 |
+|------|------|
+| `crates/watt-service/src/update/{mod,manifest,verify,install}.rs`（原 `update.rs` 拆为模块目录） | 自研 updater 完整实现：候选源回退、`latest.json` 解析、semver 比较、流式下载（100ms 进度广播）、minisign 验签、Windows/macOS 平台安装；保留原更新设置读写、源校验、外链校验、Gatekeeper 脚本。新增 `UpdateAction`、`OFFICIAL_UPDATE_ENDPOINT`、`UPDATE_PUBKEY`、`verify_package_signature` |
+| `crates/watt-service/src/update/manifest.rs` | 兼容 Tauri 清单两种形态：静态 `platforms` 按 `{os}-{arch}-{bundle}` → `{os}-{arch}` 取平台（Windows 优先 `-nsis`、macOS 优先 `-app`），动态顶层 `url`+`signature`；版本号支持 `v` 前缀；6 项单测 |
+| `crates/watt-service/src/update/verify.rs` | 与 `tauri-plugin-updater` 相同的外层 base64 解码 + `minisign-verify`（`allow_legacy=true`）；trusted comment 中出现 `version:` 时必须等于清单版本（防新版本号配旧包），缺省行为与插件默认一致（可兼容）；9 项单测覆盖 Tauri 真实 version 签名向量、预哈希/旧式 `Ed` 签名、篡改/错版本/错公钥/缺 version/非法 base64 |
+| `crates/watt-service/src/update/install.rs` | Windows：按文件头识别 NSIS `.exe` / MSI，临时落盘后 `ShellExecuteW("open")` 启动（带 `requireAdministrator` 清单可正常触发 UAC）；NSIS 参数与 Tauri `installMode=quiet` 契约一致：`/S /UPDATE /R /ARGS <转义后的当前参数>`，MSI：`/i "<path>" /quiet /promptrestart AUTOLAUNCHAPP=True LAUNCHAPPARGS="..."`；macOS：`/usr/bin/tar` 解压 `.app.tar.gz` 替换当前 `.app`（`/Applications` 无写权限时经 `osascript` 管理员授权原子替换并失败回滚）；其他平台返回不支持（D2）；3 项 Windows 单测覆盖格式识别/参数转义 |
+| `src-tauri/src/commands/update.rs` | 319 → 70 行：`update_check` / `update_install` 委托 `AppServices`，把 `UpdateAction` 映射为宿主动作（Windows `std::process::exit(0)` 交给安装器；macOS `app.restart()`）；其余命令保留 |
+| `src-tauri/Cargo.toml` / `src-tauri/src/lib.rs` | 移除 `tauri-plugin-updater` 依赖与插件注册（`Cargo.lock` 移出 10 个 crate：tauri-plugin-updater / zip / tar / osakit / xattr / nix 等）；`gen/schemas` 由 tauri-build 重新生成（updater 权限项移除） |
+
+> `src-tauri/tauri.conf.json` 暂未改：`plugins.updater` 的 pubkey/endpoints 仍留给现有 Tauri 发布流水线使用；运行时真源已切到 `watt_service::update::{UPDATE_PUBKEY, OFFICIAL_UPDATE_ENDPOINT}`（M5 打包步骤迁移发布脚本后一并清理）。
+
+### 18.2 行为对齐与安全设计
+
+- **候选源与回退**：自定义源（6s）→ 自定义源+引擎代理（8s）→ 官方源（8s）→ 官方源+引擎代理（8s）；仅引擎运行且非 Hosts 模式时追加代理候选；自定义源非法时告警并忽略。204 或清单版本不高于当前 → 立即返回「无更新」不再请求后续源；请求失败/非 2xx/清单解析失败/目标平台缺失 → 记录并回退下一源（与原 Tauri 壳逐条一致）。
+- **DTO 兼容**：官方源命中时 `endpoint = null`（前端显示「官方 GitHub」），自定义源回传 URL；`version` 为 semver 规范化结果；`pub_date` 透传 ISO 文本。
+- **传输安全**：清单源与安装包下载地址均强制 HTTPS（仅 `localhost`/`127.0.0.1`/`::1` 允许 http 用于本机测试与镜像）；下载跟随重定向后再次校验最终 URL 协议；体积上限 512MB。
+- **验签强制**：下载完成后先 `verify_package_signature` 通过才停引擎/安装；签名或版本不匹配直接报错并保留当前引擎运行态。`REQUIRE_SIGNED_VERSION` 先取 `false` 兼容历史缺 `version:` 签名（当前线上 0.6.0 清单已带 `version:0.6.0`，一旦携带即严格比对）。
+- **停引擎时机**：下载与验签完成、启动安装器之前 `shutdown_engine()`，确保安装器接管退出前 hosts / 系统代理 / 终端代理全部还原（黑洞铁律）；进度经 `EventBus` 推送 `downloading`（100ms 节流）→ `installing`。
+- **安装契约**：Windows NSIS 参数与 Tauri 安装器模板约定保持一致（`/S` 静默、`/UPDATE`、`/R` 重启、`/ARGS` 透传启动参数），后续 GPUI 安装器脚本需支持同一组开关；macOS 未签名包替换后仍配合既有 Gatekeeper 脚本。
+
+### 18.3 验证
+
+| 检查 | 结果 |
+|------|------|
+| `cargo test -p watt-service --lib` | **49 passed / 3 ignored**（原 23 + 新增 update 模块 26 项：验签 9、清单 6、安装 3、候选/模板/本地 HTTP 检查下载等 8）；本机回环用例覆盖 204/旧版本/无效清单回退/合法旧清单终止/版本漂移拒绝/下载进度事件/篡改载荷拒绝/非 HTTPS 拒绝 |
+| 真实线上产物验签（临时用例，已删除） | 从 GitHub 拉取线上 `latest.json` 与 0.6.0 Windows x64 NSIS 安装包（7,836,214 字节），用 `UPDATE_PUBKEY` + 清单签名调用 `verify_package_signature(..., "0.6.0", true)` **通过**；改 `0.6.1` 因版本不一致拒绝；翻转载荷 1 字节验签拒绝；临时目录/用例已清理 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过（仅仓库原有 manifest unused dependency 提示） |
+| `cargo test --workspace --lib` | 全部通过（watt-service 49、watt-core 137、watt-toolkit-gpui 35、watt-toolkit-app 0 等） |
+| `cargo check -p watt-toolkit-app` / `-p watt-toolkit-gpui` | 通过（Tauri 壳不再依赖 tauri-plugin-updater） |
+| 宿主机基线 | 未启动引擎/安装器；无残留进程、`ProxyEnable=0`、hosts 无 `Steam++`；临时文件已清理 |
+
+### 18.4 M5 后续（待做）
+
+1. **GPUI 更新 UI**：启用关于页/设置页「检查更新」，实现 UpdateModal（版本对比/更新说明/进度/失败重试/稍后/跳过此版本/手动下载/Gatekeeper 提示）与首页 UpdateBanner/顶栏红点；接入自动检查间隔（`lastCheckAt` 落盘口径对齐 Vue）与 `UpdateProgress` 事件订阅。
+2. **打包与发布产物**：GPUI 二进制 Windows NSIS 安装器（支持 `/S /UPDATE /R /ARGS` 重启语义）、macOS `.app` + `.tar.gz` 更新包；发布脚本生成 `latest.json` 并调用 minisign 签名（建议确认全量签名携带 `version:`，届时可将 `REQUIRE_SIGNED_VERSION` 收紧为 true）；清理 `tauri.conf.json` 中旧 updater 配置。
+3. **升级链路实测**：Tauri 0.6.0 安装版 → GPUI 版真实静默升级，验证证书/设置/IP 池缓存/勾选加速项保留；完成后进入 M6。

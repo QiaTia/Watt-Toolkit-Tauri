@@ -15,9 +15,25 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 chrono = { workspace = true }
 url = "2"
+base64 = { workspace = true }
+semver = "1"
+minisign-verify = "0.3"
+# 更新检查/下载复用 watt-cloud 的 rustls-no-provider 组合（ring provider 在 update::build_client 手动安装）
+reqwest = { version = "0.13", default-features = false, features = [
+    "stream",
+    "rustls-no-provider",
+] }
+rustls = { workspace = true }
 
 watt-core = { workspace = true }
 watt-cert = { workspace = true }
 watt-config = { workspace = true }
 watt-cloud = { workspace = true }
 watt-dns = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
