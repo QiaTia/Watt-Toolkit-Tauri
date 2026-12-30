@@ -935,7 +935,7 @@ GPUI 0.3 / gpui-kit 1.2 为单文件静态分发，M6 实测主程序 42.9 MiB�
 | 真机静默更新（`/S /UPDATE /ARGS --test`） | 安装 exit 0，真实安装目录 `watt-toolkit-app.exe` 替换为 17,731,072 B 且 SHA-256 与源 exe 一致；无 `.old` 残留；卸载键还原正常 |
 | 真机启动与内存（asInvoker 同权限，各 2 次采样） | 优化后窗口可见 164–195 ms、Working Set 59.2–59.4 MB、Private 60.5–60.7 MB；无 conhost 新增（优化前 93–149 ms、79.5–80.6 MB / 67.7–67.8 MB，另含 1 个 conhost） |
 
-### 24.4 收益对比
+### 24.4 收益对比（提交 1579906，纯体积优先）
 
 | 指标 | 优化前（M6） | 优化后（§24） | 变化 |
 |------|--------------|---------------|------|
@@ -952,5 +952,40 @@ GPUI 0.3 / gpui-kit 1.2 为单文件静态分发，M6 实测主程序 42.9 MiB�
 | `Cargo.toml` | release profile 体积优先 + tokio feature 收窄 |
 | `scripts/packaging/windows-gpui.nsi` | `SetCompressorDictSize 64` |
 | `app/src/views/ip_pool.rs` | 合并重复分支，修复 clippy `if_same_then_else` |
-| `README.md` | 平台与性能段更新为 16.91 MiB / 5.79 MiB 与 59 MB / 61 MB，并指向 §24 |
+| `README.md` | 平台与性能段更新为 16.91 MiB / 5.79 MiB 与 59 MB / 61 MB，并指向 §24（最终值见 §25） |
+
+## §25 审阅修复与最终体积口径（1579906 后）
+
+### 25.1 根因
+
+对 `1579906` 做代码审阅，确认 1 处文档口径不一致（README 把主程序 -33.7% 泛化为整体体积 -30%–34%，未反映安装包 -22.5%）、1 处脚本注释过时（仍写「主程序约 40 MiB」）、1 处性能权衡未覆盖代理转发热路径（`opt-level="z"` 作用于全 workspace）、5 处既有 unused dependency 警告，以及 `panic="abort"` 的异常退出语义需明确兜底与回归。
+
+### 25.2 处理明细
+
+| # | 级别 | 文件 | 改动 |
+|---|------|------|------|
+| 1 | P2 | `README.md` | 体积口径改为分列主程序/安装包降幅，并同步为 §25 最终值 |
+| 2 | P3 | `scripts/packaging/windows-gpui.nsi` | 注释改为「主程序约 17 MiB（优化前约 40 MiB）」 |
+| 3 | P3 | `Cargo.toml` | 新增 `[profile.release.package.watt-core] opt-level = 3`，代理转发热路径保持速度优先 |
+| 4 | P3 | `Cargo.toml`、`crates/{watt-core,watt-dns,watt-elevate,watt-hosts,watt-script}/Cargo.toml` | 清理 `anyhow`、`dashmap`、`tracing`、`serde`、`thiserror` 5 处未使用依赖；`watt-elevate` 的 `tracing` 移至 macOS target（osascript 日志仍需）；删除 workspace 层 `anyhow` |
+| 5 | 观察 | `Cargo.toml` | 注释补充 `panic="abort"` 不执行 `services::shutdown()`，由下次启动 bootstrap 的 `cleanup_orphans` + 终端代理还原兜底 |
+
+### 25.3 验证
+
+| 验证项 | 结果 |
+|--------|------|
+| `cargo clippy --workspace --all-targets -- -D warnings` | exit 0，零 error、零 manifest warning |
+| `cargo test --workspace --lib` / `cargo test -p watt-toolkit-gpui` | 全过；含 `test_cleanup_orphans_removes_tagged_hosts` / `test_cleanup_orphans_noop_when_clean` 覆盖强杀后 hosts 标记清理 |
+| release 重建 + NSIS 打包 | 成功，PE 仍为 GUI 子系统 + `requireAdministrator` |
+| 强杀→重启真机演练 | 未完成：本机已有提权 `watt-toolkit-app` 实例常驻（单实例 IPC 窗口拦截第二个实例），非管理员会话无法结束该进程；兜底链路由 `state.rs:62-90` 代码审阅与上述单测确认，待关闭现有实例后补测 |
+
+### 25.4 最终收益对比
+
+| 指标 | Tauri 0.6.0 | M6（优化前） | 1579906（纯体积优先） | 最终（§25，热路径 speed 优先） |
+|------|-------------|--------------|----------------------|-------------------------------|
+| 主程序体积 | 26,755,584 B（25.5 MiB） | 44,660,224 B（42.58 MiB） | 17,731,072 B（16.91 MiB） | **18,798,592 B（17.93 MiB）** |
+| NSIS 安装包 | 7,836,214 B（7.47 MiB） | 11,455,847 B（10.92 MiB） | 6,068,810 B（5.79 MiB） | **6,446,157 B（6.15 MiB）** |
+| 对 Tauri 基线 | — | +68% / +47% | -33.7% / -22.5% | **-29.7% / -17.7%** |
+| 对 M6 | — | — | -60.3% / -47.0% | **-57.9% / -43.7%** |
+| 对 1579906 | — | — | — | +6.0% / +6.2%（换取 `watt-core` 热路径满速） |
 

@@ -52,7 +52,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dashmap = "6"
 thiserror = "2"
-anyhow = "1"
 bytes = "1"
 base64 = "0.22"
 urlencoding = "2"
@@ -73,11 +72,16 @@ watt-service = { path = "crates/watt-service" }
 
 [profile.release]
 # GPUI 客户端为单文件静态分发，体积优先：
-# opt-level="z" 减少代码膨胀；panic="abort" 去掉 unwind 表与 landing pad；
-# fat LTO + 单 CGU 跨 crate 内联去重；strip="symbols" 去除符号表。
+# opt-level="z" 减少代码膨胀；panic="abort" 去掉 unwind 表与 landing pad
+# （异常终止不执行 services::shutdown()，由下次启动 bootstrap 的 cleanup_orphans
+# 与终端代理还原兜底）；fat LTO + 单 CGU 跨 crate 内联去重；strip="symbols" 去除符号表。
 lto = true
 codegen-units = 1
 opt-level = "z"
 panic = "abort"
 strip = "symbols"
 incremental = false
+
+# 代理转发热路径保持速度优先；watt-core 仅约 0.9 MiB，体积代价很小
+[profile.release.package.watt-core]
+opt-level = 3

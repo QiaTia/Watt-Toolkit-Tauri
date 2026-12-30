@@ -9364,7 +9364,6 @@ dependencies = [
 name = "watt-core"
 version = "1.0.0-gpui.1"
 dependencies = [
- "anyhow",
  "base64 0.22.1",
  "brotli",
  "bytes",
@@ -9405,7 +9404,6 @@ dependencies = [
 name = "watt-dns"
 version = "1.0.0-gpui.1"
 dependencies = [
- "dashmap",
  "futures",
  "hickory-resolver",
  "once_cell",
@@ -9430,7 +9428,6 @@ dependencies = [
 name = "watt-hosts"
 version = "1.0.0-gpui.1"
 dependencies = [
- "serde",
  "thiserror 2.0.21",
  "tracing",
  "watt-elevate",
@@ -9445,7 +9442,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]

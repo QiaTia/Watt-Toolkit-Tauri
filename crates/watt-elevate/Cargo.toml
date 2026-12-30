@@ -5,8 +5,8 @@ edition.workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
-tracing = { workspace = true }
 
-# macOS：geteuid() 需要 libc；其余平台 is_elevated 用替代实现
+# macOS：geteuid() 需要 libc、osascript 提权日志需要 tracing；其余平台用替代实现
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }
+tracing = { workspace = true }

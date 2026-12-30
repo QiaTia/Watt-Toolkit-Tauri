@@ -55,7 +55,7 @@ BrandingText "${APPNAME} ${VERSION}"
 ShowInstDetails hide
 ShowUninstDetails hide
 SetCompressor /SOLID lzma
-; 主程序约 40 MiB，64 MiB 字典显著提升 LZMA 压缩率（安装时内存开销可接受）
+; 主程序约 17 MiB（优化前约 40 MiB），64 MiB 字典提升 LZMA 压缩率（安装时内存开销可接受）
 SetCompressorDictSize 64
 
 !define MUI_ICON "${ICON}"

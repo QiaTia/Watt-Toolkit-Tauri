@@ -6,7 +6,6 @@ edition.workspace = true
 [dependencies]
 tracing = { workspace = true }
 thiserror = { workspace = true }
-serde = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 watt-elevate = { workspace = true }
