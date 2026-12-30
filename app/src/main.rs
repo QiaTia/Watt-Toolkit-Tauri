@@ -3,10 +3,24 @@
 //! → 960×640 固定窗口 + 应用外壳（Sidebar + 顶栏 + 内容区）→ 托盘
 //! → 退出清理（引擎 shutdown + 终端代理还原）。
 
+// Windows 下声明 GUI 子系统，避免启动时由 Windows 额外创建 conhost / cmd 黑窗口。
+// 仅在非 test 构建生效，防止 cargo test 的测试二进制丢失控制台输出。
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 use gpui_kit::*;
 use watt_toolkit_gpui::{services, shell, single_instance, tray};
 
 fn main() {
+    // 从已存在的终端启动时附着父控制台（不新建窗口），保留 tracing/eprintln! 输出；
+    // 双击快捷方式 / 提权启动时无父控制台，全程静默无黑窗。
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        unsafe {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+
     // 单实例：第二个进程经隐藏 IPC 窗口唤起已有主窗口后直接退出
     if !single_instance::acquire_or_focus_existing() {
         return;

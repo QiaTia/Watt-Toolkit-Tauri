@@ -53,6 +53,7 @@ cargo run -p watt-toolkit-gpui
 ```
 
 - **Windows 权限**：发布产物清单声明 `requireAdministrator`（Hosts 模式需写系统 hosts），因此安装后的主程序需在**管理员权限**下运行；`cargo run` 直接调试的是 `asInvoker` 开发二进制，启用 Hosts 模式时同样建议在提权终端启动。
+- **Windows 后台静默**：主程序声明 GUI 子系统（`windows_subsystem = "windows"`），从快捷方式或提权启动时不会弹出 conhost / cmd 黑窗口；从已有终端启动时通过 `AttachConsole(ATTACH_PARENT_PROCESS)` 附着父控制台以保留 tracing 日志。关闭主窗口默认隐藏到托盘继续后台运行，托盘「退出」才真正结束进程。
 - **数据目录**：默认 `%APPDATA%\net.steampp.watttoolkit`（macOS 对应 Application Support），与历史 Tauri 版一致；可用 `WATT_DATA_DIR` 覆盖以便隔离测试或调试。
 - **VS Code**：`.vscode/tasks.json` 提供 `build-gpui`，`F5` 使用 cppvsdbg 直接调试 `target/debug/watt-toolkit-gpui.exe`。
 
