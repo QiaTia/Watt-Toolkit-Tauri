@@ -5,10 +5,10 @@
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::description_list::DescriptionItem;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use watt_service::app_info::AppInfo;
@@ -16,8 +16,8 @@ use watt_service::cert::CertStatusDto;
 use watt_service::engine::{EngineStateDto, FlowStatsDto};
 
 use super::{
-    card, card_title, descriptions, engine_state_color, engine_state_label_key, format_bytes,
-    hint, mono, service_call, status_dot,
+    card, engine_state_color, engine_state_label_key, format_bytes, hint, icon_card_title,
+    kv_list, kv_row, mono, mono_path, service_call,
 };
 use crate::update::UpdateStore;
 
@@ -158,32 +158,62 @@ impl HomePage {
     }
 
     fn render_stats(&self, cx: &App) -> impl IntoElement {
-        let block = |label_key: &'static str, value: String| {
-            v_flex()
-                .gap_1()
+        let block = |label_key: &'static str, icon: IconName, value: String, accent: Hsla| {
+            h_flex()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py_3()
+                .rounded(px(12.))
+                .bg(crate::theme::soft_surface(cx))
+                .flex_shrink_0()
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(crate::i18n::t(label_key)),
+                        .size(px(32.))
+                        .rounded(px(9.))
+                        .bg(accent.opacity(0.14))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(icon).size(px(17.)).text_color(accent)),
                 )
                 .child(
-                    div()
-                        .text_2xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(value),
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(crate::i18n::t(label_key)),
+                        )
+                        .child(
+                            div()
+                                .text_xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(value),
+                        ),
                 )
         };
         h_flex()
-            .gap_8()
+            .gap_3()
             .flex_shrink_0()
-            .child(block("common.up", format_bytes(self.stats.up_bytes)))
-            .child(block("common.down", format_bytes(self.stats.down_bytes)))
+            .child(block(
+                "common.up",
+                IconName::ArrowUp,
+                format_bytes(self.stats.up_bytes),
+                cx.theme().primary,
+            ))
+            .child(block(
+                "common.down",
+                IconName::ArrowDown,
+                format_bytes(self.stats.down_bytes),
+                cx.theme().success,
+            ))
     }
 
     fn render_status_card(&self, cx: &App) -> impl IntoElement {
         let running = self.running();
-        let dot = engine_state_color(&self.state, cx);
+        let accent = engine_state_color(&self.state, cx);
         let sub = match &self.state {
             EngineStateDto::Error { message, .. } => div()
                 .text_sm()
@@ -199,35 +229,84 @@ impl HomePage {
                 })),
         };
 
-        card(cx).child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .gap_6()
-                .flex_wrap()
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_3()
-                        .child(status_dot(dot))
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_lg()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(crate::i18n::t(engine_state_label_key(&self.state))),
-                                )
-                                .child(sub),
-                        ),
-                )
-                .when(running, |el| el.child(self.render_stats(cx))),
-        )
+        card(cx)
+            .border_color(if running {
+                accent.opacity(0.35)
+            } else {
+                cx.theme().border
+            })
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_6()
+                    .flex_wrap()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_4()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .size(px(54.))
+                                    .rounded(px(15.))
+                                    .bg(accent.opacity(0.14))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .child(
+                                        Icon::new(if running {
+                                            IconName::Rocket
+                                        } else {
+                                            IconName::Zap
+                                        })
+                                        .size(px(26.))
+                                        .text_color(accent),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .min_w_0()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_lg()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(crate::i18n::t(engine_state_label_key(
+                                                        &self.state,
+                                                    ))),
+                                            )
+                                            .child(
+                                                div()
+                                                    .size(px(8.))
+                                                    .rounded_full()
+                                                    .bg(accent),
+                                            ),
+                                    )
+                                    .child(sub),
+                            ),
+                    )
+                    .when(running, |el| el.child(self.render_stats(cx)))
+                    .when(!running, |el| {
+                        el.child(
+                            Button::new("home-quick-start")
+                                .primary()
+                                .icon(IconName::Rocket)
+                                .label(crate::i18n::t("accel.start"))
+                                .accessibility_label(crate::i18n::t("accel.start"))
+                                .on_click(|_, _, _| crate::services::toggle_accelerate()),
+                        )
+                    }),
+            )
     }
 
-    fn render_cert_card(&self, cx: &App) -> impl IntoElement {
-        let title = card_title(crate::i18n::t("home.certTitle"));
+    fn render_cert_card(&self, cx: &App) -> Div {
+        let title = icon_card_title(IconName::ShieldCheck, crate::i18n::t("home.certTitle"), cx);
         let tag = self.cert.as_ref().map(|cert| {
             if cert.expired {
                 Tag::danger().child(crate::i18n::t("home.expired"))
@@ -247,31 +326,33 @@ impl HomePage {
             )
             .map(|el| match &self.cert {
                 Some(cert) => el.child(
-                    descriptions(cx)
-                        .child(
-                            DescriptionItem::new(crate::i18n::t("home.subject"))
-                                .value(cert.subject.clone()),
-                        )
-                        .child(
-                            DescriptionItem::new(crate::i18n::t("home.serial"))
-                                .value(mono(cert.serial.clone(), cx).into_any_element()),
-                        )
-                        .child(
-                            DescriptionItem::new(crate::i18n::t("home.daysRemaining")).value(
-                                div()
-                                    .text_color(if cert.expired {
-                                        cx.theme().danger
-                                    } else {
-                                        cx.theme().success
-                                    })
-                                    .child(format!(
-                                        "{} {}",
-                                        cert.days_remaining,
-                                        crate::i18n::t("common.daysUnit")
-                                    ))
-                                    .into_any_element(),
-                            ),
-                        ),
+                    kv_list()
+                        .child(kv_row(
+                            crate::i18n::t("home.subject"),
+                            div().child(cert.subject.clone()),
+                            cx,
+                        ))
+                        .child(kv_row(
+                            crate::i18n::t("home.serial"),
+                            mono(cert.serial.clone(), cx).text_xs(),
+                            cx,
+                        ))
+                        .child(kv_row(
+                            crate::i18n::t("home.daysRemaining"),
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if cert.expired {
+                                    cx.theme().danger
+                                } else {
+                                    cx.theme().success
+                                })
+                                .child(format!(
+                                    "{} {}",
+                                    cert.days_remaining,
+                                    crate::i18n::t("common.daysUnit")
+                                )),
+                            cx,
+                        )),
                 ),
                 None => el.child(
                     v_flex()
@@ -283,24 +364,31 @@ impl HomePage {
             })
     }
 
-    fn render_app_card(&self, cx: &App) -> impl IntoElement {
+    fn render_app_card(&self, cx: &App) -> Div {
         card(cx)
-            .child(card_title(crate::i18n::t("home.appTitle")))
+            .child(icon_card_title(
+                IconName::Info,
+                crate::i18n::t("home.appTitle"),
+                cx,
+            ))
             .map(|el| match &self.info {
                 Some(info) => el.child(
-                    descriptions(cx)
-                        .child(
-                            DescriptionItem::new(crate::i18n::t("home.version"))
-                                .value(info.version.clone()),
-                        )
-                        .child(
-                            DescriptionItem::new(crate::i18n::t("home.platform"))
-                                .value(info.platform.clone()),
-                        )
-                        .child(
-                            DescriptionItem::new(crate::i18n::t("home.dataDir"))
-                                .value(mono(info.data_dir.clone(), cx).into_any_element()),
-                        ),
+                    kv_list()
+                        .child(kv_row(
+                            crate::i18n::t("home.version"),
+                            div().child(info.version.clone()),
+                            cx,
+                        ))
+                        .child(kv_row(
+                            crate::i18n::t("home.platform"),
+                            div().child(info.platform.clone()),
+                            cx,
+                        ))
+                        .child(kv_row(
+                            crate::i18n::t("home.dataDir"),
+                            mono_path(&info.data_dir, cx),
+                            cx,
+                        )),
                 ),
                 None => el.child(hint("—", cx)),
             })
@@ -374,9 +462,19 @@ impl Render for HomePage {
             .child(
                 h_flex()
                     .gap_4()
-                    .items_start()
-                    .child(div().flex_1().min_w_0().child(self.render_cert_card(cx)))
-                    .child(div().flex_1().min_w_0().child(self.render_app_card(cx))),
+                    .items_stretch()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.render_cert_card(cx).h_full()),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.render_app_card(cx).h_full()),
+                    ),
             )
     }
 }

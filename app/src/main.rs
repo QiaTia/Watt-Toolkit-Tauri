@@ -1,6 +1,6 @@
 //! Watt Toolkit GPUI 原生壳入口（M3 UI 基座）：
 //! 单实例（隐藏 IPC 窗口）→ 服务装配（日志 / tokio / bootstrap / 后台任务 / 界面状态与 i18n）
-//! → 960×640 固定窗口 + 应用外壳（Sidebar + 顶栏 + 内容区）→ 托盘
+//! → 1080×720 自绘顶栏可缩放窗口 + 应用外壳（Sidebar + 顶栏 + 内容区）→ 托盘
 //! → 退出清理（引擎 shutdown + 终端代理还原）。
 
 // Windows 下声明 GUI 子系统，避免启动时由 Windows 额外创建 conhost / cmd 黑窗口。
@@ -39,14 +39,19 @@ fn main() {
         .run(|cx| {
             gpui_kit::init(cx);
 
-            let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
+            let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(920.), px(640.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(single_instance::MAIN_WINDOW_TITLE.into()),
-                    ..Default::default()
+                    // 自绘顶栏：macOS 叠加原生红绿灯（位置对应顶栏高度 48px 居中），
+                    // Windows 隐藏原生标题栏并在右上角自绘最小化/最大化/关闭按钮。
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(12.), px(16.))),
                 }),
-                is_resizable: false,
+                is_resizable: true,
+                app_owns_titlebar_drag: true,
                 ..Default::default()
             };
 

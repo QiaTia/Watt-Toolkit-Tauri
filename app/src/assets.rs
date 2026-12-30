@@ -27,7 +27,16 @@ gpui_kit::assets::icon_assets!(
         ChevronRight,
         ChevronDown,
         CloudDownload,
-        X
+        X,
+        PanelLeft,
+        Power,
+        ShieldCheck,
+        Gauge,
+        Zap,
+        ArrowUp,
+        ArrowDown,
+        Trash,
+        Monitor
     ]
 );
 

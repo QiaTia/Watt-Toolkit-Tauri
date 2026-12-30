@@ -20,7 +20,12 @@
     "saveFailed": "Save failed, check the logs",
     "up": "Up",
     "down": "Down",
-    "daysUnit": "days"
+    "daysUnit": "days",
+    "toggleSidebar": "Toggle Sidebar",
+    "minimize": "Minimize",
+    "maximize": "Maximize",
+    "restore": "Restore",
+    "closeToTray": "Hide to Tray"
   },
   "home": {
     "runningHint": "Traffic is being forwarded through the local proxy",

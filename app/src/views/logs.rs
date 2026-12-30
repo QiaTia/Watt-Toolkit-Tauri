@@ -683,12 +683,14 @@ impl LogsPage {
 
     fn toolbar_button(
         id: &'static str,
+        icon: gpui_kit::assets::IconName,
         label: String,
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> Button {
         Button::new(id)
             .small()
+            .icon(icon)
             .label(label.clone())
             .accessibility_label(label)
             .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
@@ -712,7 +714,7 @@ impl LogsPage {
                     .gap_2()
                     .flex_wrap()
                     .child(
-                        div().w(px(226.)).child(
+                        div().w(px(184.)).flex_shrink_0().child(
                             Input::new(&self.access_keyword)
                                 .small()
                                 .cleanable(true)
@@ -720,7 +722,7 @@ impl LogsPage {
                         ),
                     )
                     .child(
-                        div().w(px(102.)).child(
+                        div().w(px(88.)).flex_shrink_0().child(
                             Select::new(&self.access_method_select)
                                 .small()
                                 .cleanable(true)
@@ -728,7 +730,7 @@ impl LogsPage {
                         ),
                     )
                     .child(
-                        div().w(px(102.)).child(
+                        div().w(px(96.)).flex_shrink_0().child(
                             Select::new(&self.access_status_select)
                                 .small()
                                 .cleanable(true)
@@ -736,7 +738,7 @@ impl LogsPage {
                         ),
                     )
                     .child(
-                        div().w(px(128.)).child(
+                        div().w(px(112.)).flex_shrink_0().child(
                             Select::new(&self.access_disposition_select)
                                 .small()
                                 .cleanable(true)
@@ -748,6 +750,7 @@ impl LogsPage {
                         h_flex()
                             .items_center()
                             .gap_1p5()
+                            .flex_shrink_0()
                             .child(
                                 div()
                                     .text_sm()
@@ -768,6 +771,7 @@ impl LogsPage {
                     .child(
                         Self::toolbar_button(
                             "access-refresh",
+                            gpui_kit::assets::IconName::RotateCw,
                             crate::i18n::t("logs.refresh"),
                             cx,
                             |this, cx| this.reload_access(cx),
@@ -777,6 +781,7 @@ impl LogsPage {
                     .child(
                         Self::toolbar_button(
                             "access-clear",
+                            gpui_kit::assets::IconName::Trash,
                             crate::i18n::t("logs.clear"),
                             cx,
                             |this, cx| this.clear_access(cx),
@@ -850,7 +855,7 @@ impl LogsPage {
                     .gap_2()
                     .flex_wrap()
                     .child(
-                        div().w(px(226.)).child(
+                        div().w(px(184.)).flex_shrink_0().child(
                             Input::new(&self.runtime_keyword)
                                 .small()
                                 .cleanable(true)
@@ -858,7 +863,7 @@ impl LogsPage {
                         ),
                     )
                     .child(
-                        div().w(px(102.)).child(
+                        div().w(px(96.)).flex_shrink_0().child(
                             Select::new(&self.runtime_level_select)
                                 .small()
                                 .cleanable(true)
@@ -870,6 +875,7 @@ impl LogsPage {
                         h_flex()
                             .items_center()
                             .gap_1p5()
+                            .flex_shrink_0()
                             .child(
                                 div()
                                     .text_sm()
@@ -889,6 +895,7 @@ impl LogsPage {
                     )
                     .child(Self::toolbar_button(
                         "runtime-refresh",
+                        gpui_kit::assets::IconName::RotateCw,
                         crate::i18n::t("logs.refresh"),
                         cx,
                         |this, cx| this.reload_runtime(cx),
@@ -896,6 +903,7 @@ impl LogsPage {
                     .child(
                         Self::toolbar_button(
                             "runtime-clear",
+                            gpui_kit::assets::IconName::Trash,
                             crate::i18n::t("logs.clear"),
                             cx,
                             |this, cx| this.clear_runtime(cx),
@@ -1041,6 +1049,7 @@ impl Render for LogsPage {
             card(cx)
                 .flex_1()
                 .min_h_0()
+                .p_4()
                 .gap_3()
                 .child(
                     TabBar::new("logs-tabs")

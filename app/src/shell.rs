@@ -11,11 +11,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::sidebar::{
-    Sidebar, SidebarCollapsible, SidebarGroup, SidebarMenu, SidebarMenuItem, SidebarToggleButton,
-};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, IndexPath, Sizable as _,
+    h_flex, v_flex, ActiveTheme as _, Icon, IndexPath, InteractiveElementExt as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,10 +27,12 @@ use crate::views::{
     UpdateModal,
 };
 
-/// 侧栏展开宽度（对齐旧版 antd `a-layout-sider :width="208"`）
-const SIDEBAR_WIDTH: Pixels = px(208.);
-/// 顶栏高度（对齐旧版 `.shell-header { height: 56px }`）
-const TOP_BAR_HEIGHT: Pixels = px(56.);
+/// 侧栏展开宽度
+const SIDEBAR_WIDTH: Pixels = px(212.);
+/// 侧栏折叠宽度（Mac 图标栏）
+const COLLAPSED_SIDEBAR_WIDTH: Pixels = px(68.);
+/// 顶栏高度（与 `main.rs` 的 macOS `traffic_light_position` 配套）
+const TOP_BAR_HEIGHT: Pixels = px(48.);
 
 /// 主导航页面（顺序与旧版侧栏一致）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +121,8 @@ pub struct Shell {
     refresh_locale_select: bool,
     /// 顶栏改动主题/语言后同步设置页控件（在 render 后用 `defer_in` 执行）
     sync_settings_page: bool,
+    /// macOS 自绘顶栏手动拖动标记（`app_owns_titlebar_drag: true` 时配合 `start_window_move`）
+    titlebar_should_move: bool,
     // 页面视图：按需创建（首次进入该页时初始化），切页保留各自状态
     about_page: Option<Entity<AboutPage>>,
     home_page: Option<Entity<HomePage>>,
@@ -272,6 +274,7 @@ impl Shell {
             refresh_theme_select: false,
             refresh_locale_select: false,
             sync_settings_page: false,
+            titlebar_should_move: false,
             about_page: None,
             home_page: None,
             logs_page: None,
@@ -441,9 +444,12 @@ impl Shell {
         cx.notify();
     }
 
-    fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_top_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let border = cx.theme().border;
-        let collapsed = self.collapsed;
+        let fg = cx.theme().foreground;
+        let muted_fg = cx.theme().muted_foreground;
+        let neutral_hover = crate::theme::neutral_hover(cx);
+        let active_bg = cx.theme().foreground.opacity(0.11);
         let title = crate::i18n::t(self.active.label_key());
         let show_save = self.active == Page::Settings;
         let show_pool_refresh = self.active == Page::Pool;
@@ -480,37 +486,100 @@ impl Shell {
             .map(|p| p.read(cx).is_refreshing())
             .unwrap_or(false);
         let pool_refresh_label = crate::i18n::t("pool.refreshAll");
+        let toggle_tip = crate::i18n::t("common.toggleSidebar");
 
         h_flex()
+            .w_full()
             .h(TOP_BAR_HEIGHT)
             .flex_shrink_0()
             .items_center()
-            .justify_between()
-            .px_4()
             .border_b_1()
             .border_color(border)
+            .bg(crate::theme::sidebar_bg(cx))
+            // macOS：左侧留出原生红绿灯区域（不挂 Drag 命中，原生按钮与系统悬停提示完整保留）；
+            // 侧栏切换按钮紧跟在红绿灯后面（对应参考图箭头位置）。
+            .when(cfg!(target_os = "macos"), |el| {
+                el.child(div().w(px(74.)).h_full().flex_shrink_0())
+            })
+            .when(!cfg!(target_os = "macos"), |el| {
+                el.child(div().w(px(10.)).h_full().flex_shrink_0())
+            })
             .child(
-                h_flex()
+                div()
+                    .id("sidebar-toggle")
+                    .accessibility_id("sidebar-toggle")
+                    .role(Role::Button)
+                    .aria_label("sidebar-toggle")
+                    .w(px(32.))
+                    .h(px(32.))
+                    .flex_shrink_0()
+                    .flex()
                     .items_center()
-                    .gap_3()
-                    .child(
-                        SidebarToggleButton::new()
-                            .collapsed(collapsed)
-                            .accessibility_id("sidebar-toggle")
-                            .accessibility_label("sidebar-toggle")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                    )
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title)),
+                    .justify_center()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .text_color(muted_fg)
+                    .hover(move |s| s.bg(neutral_hover).text_color(fg))
+                    .active(move |s| s.bg(active_bg).text_color(fg))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+                    .tooltip(move |window, cx| Tooltip::new(toggle_tip.clone()).build(window, cx))
+                    .child(Icon::new(IconName::PanelLeft).size(px(18.)))
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .pl_3()
+                    .pr_2()
+                    .flex_shrink_0()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                // 空白拖拽带（内部无交互控件，避免 HTCAPTION 抢占子控件点击）
+                div()
+                    .id("shell-drag-strip")
+                    .flex_1()
+                    .min_w(px(16.))
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag)
+                    .when(cfg!(target_os = "macos"), |el| {
+                        el.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| this.titlebar_should_move = true),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| this.titlebar_should_move = false),
+                        )
+                        .on_mouse_down_out(cx.listener(|this, _, _, _| {
+                            this.titlebar_should_move = false;
+                        }))
+                        .on_mouse_move(cx.listener(
+                            |this, event: &MouseMoveEvent, window, _| {
+                                if event.pressed_button != Some(MouseButton::Left) {
+                                    this.titlebar_should_move = false;
+                                } else if this.titlebar_should_move {
+                                    this.titlebar_should_move = false;
+                                    window.start_window_move();
+                                }
+                            },
+                        ))
+                        .on_double_click(|_, window, _| window.titlebar_double_click())
+                    }),
             )
             .child(
                 h_flex()
                     .items_center()
                     .gap_2()
+                    .pr_3()
+                    .flex_shrink_0()
                     .child(update_entry)
                     .when(show_save, |el| {
                         el.child(
                             Button::new("settings-save")
                                 .primary()
+                                .small()
                                 .loading(save_loading)
                                 .label(save_label.clone())
                                 .accessibility_label(save_label)
@@ -525,6 +594,7 @@ impl Shell {
                         el.child(
                             Button::new("pool-refresh-all")
                                 .primary()
+                                .small()
                                 .icon(IconName::RotateCw)
                                 .loading(pool_refreshing)
                                 .label(pool_refresh_label.clone())
@@ -536,12 +606,252 @@ impl Shell {
                                 })),
                         )
                     })
-                    .child(div().w(px(124.)).child(Select::new(&self.locale_select).small()))
-                    .child(div().w(px(132.)).child(Select::new(&self.theme_select).small())),
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(px(18.))
+                            .mx_1()
+                            .bg(border)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .flex_shrink_0()
+                            .child(Select::new(&self.locale_select).small()),
+                    )
+                    .child(
+                        div()
+                            .w(px(128.))
+                            .flex_shrink_0()
+                            .child(Select::new(&self.theme_select).small()),
+                    ),
             )
+            // Windows 自绘右上最小化 / 最大化(还原) / 关闭三个按钮（macOS 用原生红绿灯）
+            .when(!cfg!(target_os = "macos"), |el| {
+                el.child(self.render_window_controls(window, cx))
+            })
     }
 
-    fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// 非 macOS 平台的自绘窗口控制按钮（Windows 走 `WindowControlArea` 原生 NC 命中，
+    /// 自带原生点击语义、Snap Layouts 与关闭拦截；Linux 退回普通点击回调）。
+    fn render_window_controls(&self, window: &mut Window, cx: &App) -> Div {
+        let fg = cx.theme().foreground;
+        let hover_bg = crate::theme::neutral_hover(cx);
+        let press_bg = cx.theme().foreground.opacity(0.12);
+        let close_bg = rgb(0xe81123).into();
+        let close_press = rgb(0xc42b1c).into();
+        let white: Hsla = rgb(0xffffff).into();
+        let maximized = window.is_maximized();
+
+        let make_btn = |id: &'static str,
+                        area: WindowControlArea,
+                        icon: IconName,
+                        label: String,
+                        close: bool| {
+            let base_bg = hover_bg;
+            let press = press_bg;
+            let icon_hover_color = if close { white } else { fg };
+            let hover_background = if close { close_bg } else { base_bg };
+            let active_background = if close { close_press } else { press };
+            let base = div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .w(px(46.))
+                .h_full()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_default()
+                .text_color(fg)
+                .hover(move |s| s.bg(hover_background).text_color(icon_hover_color))
+                .active(move |s| s.bg(active_background).text_color(icon_hover_color))
+                .child(Icon::new(icon).size(px(15.)))
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx));
+
+            #[cfg(windows)]
+            let base = base
+                .window_control_area(area)
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                });
+            #[cfg(not(windows))]
+            let base = base.on_click(move |_, window, _| match area {
+                WindowControlArea::Min => window.minimize_window(),
+                WindowControlArea::Max => window.zoom_window(),
+                WindowControlArea::Close => window.remove_window(),
+                WindowControlArea::Drag => {}
+            });
+            base
+        };
+
+        h_flex()
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .child(make_btn(
+                "window-minimize",
+                WindowControlArea::Min,
+                IconName::WindowMinimize,
+                crate::i18n::t("common.minimize"),
+                false,
+            ))
+            .child(make_btn(
+                "window-maximize",
+                WindowControlArea::Max,
+                if maximized {
+                    IconName::WindowRestore
+                } else {
+                    IconName::WindowMaximize
+                },
+                crate::i18n::t(if maximized {
+                    "common.restore"
+                } else {
+                    "common.maximize"
+                }),
+                false,
+            ))
+            .child(make_btn(
+                "window-close",
+                WindowControlArea::Close,
+                IconName::WindowClose,
+                crate::i18n::t("common.closeToTray"),
+                true,
+            ))
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let width = if self.collapsed {
+            COLLAPSED_SIDEBAR_WIDTH
+        } else {
+            SIDEBAR_WIDTH
+        };
+        let border = cx.theme().border;
+        let muted_fg = cx.theme().muted_foreground;
+        let collapsed = self.collapsed;
+
+        v_flex()
+            .w(width)
+            .flex_shrink_0()
+            .h_full()
+            .bg(crate::theme::sidebar_bg(cx))
+            .border_r_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .pt_4()
+                    .pb_3()
+                    .when(collapsed, |el| el.justify_center().px_0().gap_0())
+                    .child(
+                        img(crate::assets::APP_ICON)
+                            .size(px(32.))
+                            .rounded(px(8.))
+                            .flex_shrink_0(),
+                    )
+                    .when(!collapsed, |el| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Watt Toolkit"),
+                        )
+                    }),
+            )
+            .when(!collapsed, |el| {
+                el.child(
+                    div()
+                        .px_4()
+                        .pt_2()
+                        .pb_2()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(muted_fg)
+                        .child(crate::i18n::t("shell.nav")),
+                )
+            })
+            .child(
+                v_flex()
+                    .w_full()
+                    .px_2()
+                    .gap_1()
+                    .flex_1()
+                    .min_h_0()
+                    .children(Page::ALL.into_iter().map(|page| self.render_nav_item(page, cx))),
+            )
+            .child(self.render_sidebar_footer(cx))
+    }
+
+    fn render_nav_item(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.active == page;
+        let collapsed = self.collapsed;
+        let label = crate::i18n::t(page.label_key());
+        let tip = label.clone();
+        let primary = cx.theme().primary;
+        let text_color = if active { primary } else { cx.theme().foreground };
+        let icon_color = if active { primary } else { cx.theme().muted_foreground };
+        let base_bg = if active {
+            crate::theme::primary_soft(cx)
+        } else {
+            cx.theme().transparent
+        };
+        let hover_bg = if active {
+            primary.opacity(if cx.theme().is_dark() { 0.26 } else { 0.16 })
+        } else {
+            crate::theme::neutral_hover(cx)
+        };
+
+        let mut item = h_flex()
+            .id(page.element_id())
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .w_full()
+            .h(px(38.))
+            .flex_shrink_0()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .rounded(px(10.))
+            .cursor_pointer()
+            .bg(base_bg)
+            .hover(move |s| s.bg(hover_bg))
+            .when(collapsed, |el| el.justify_center().px_0().gap_0())
+            .child(Icon::new(page.icon()).size(px(18.)).text_color(icon_color))
+            .when(!collapsed, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(text_color)
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .child(label),
+                )
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_page(page, window, cx);
+            }));
+        if collapsed {
+            // 折叠态保留图标悬停提示引导（与 macOS 工具栏图标提示一致）
+            item = item.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+        }
+        item.test_support().into_any_element()
+    }
+
+    fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> Div {
         let collapsed = self.collapsed;
         let running = self.engine_running;
         let muted = cx.theme().muted_foreground;
@@ -561,30 +871,76 @@ impl Shell {
             "accel.start"
         });
 
-        v_flex()
-            .px_3()
-            .py_3()
-            .gap_2()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .when(collapsed, |el| el.justify_center())
-                    .child(div().size(px(8.)).rounded_full().bg(status_color))
-                    .when(!collapsed, |el| {
-                        el.child(div().text_sm().text_color(muted).child(status_text))
-                    }),
-            )
-            .when(!collapsed, |el| {
-                el.child(
+        if collapsed {
+            let tip = format!("{status_text} · {toggle_label}");
+            return v_flex()
+                .w_full()
+                .px_2()
+                .py_3()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id("engine-toggle")
+                        .role(Role::Button)
+                        .aria_label(toggle_label.clone())
+                        .size(px(38.))
+                        .rounded(px(10.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .bg(crate::theme::soft_surface(cx))
+                        .hover(move |s| s.bg(crate::theme::neutral_hover(cx)))
+                        .on_click(|_, _, _| crate::services::toggle_accelerate())
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(tip.clone()).build(window, cx)
+                        })
+                        .child(
+                            Icon::new(IconName::Power)
+                                .size(px(17.))
+                                .text_color(status_color),
+                        ),
+                );
+        }
+
+        v_flex().w_full().px_3().py_3().child(
+            v_flex()
+                .w_full()
+                .p_3()
+                .gap_3()
+                .rounded(px(12.))
+                .bg(crate::theme::soft_surface(cx))
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().size(px(8.)).rounded_full().bg(status_color))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(cx.theme().foreground)
+                                .child(status_text),
+                        ),
+                )
+                .child(
                     Button::new("engine-toggle")
                         .small()
+                        .w_full()
+                        .icon(IconName::Power)
                         .label(toggle_label)
+                        .when(!running, |b| b.primary())
                         .on_click(cx.listener(|_this, _, _, _cx| {
                             crate::services::toggle_accelerate();
                         })),
-                )
-            })
+                ),
+        )
     }
     /// 当前页内容：已迁移页面渲染对应视图实体，未迁移页面显示占位说明
     fn render_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -664,71 +1020,33 @@ impl Render for Shell {
 
         let background = cx.theme().background;
         let foreground = cx.theme().foreground;
-        let active = self.active;
-        let collapsed = self.collapsed;
-        let brand_text = "Watt Toolkit";
 
-        h_flex()
+        v_flex()
             .relative()
             .size_full()
             .bg(background)
             .text_color(foreground)
+            .child(self.render_top_bar(window, cx))
             .child(
-                Sidebar::new("watt-nav")
-                    .collapsible(SidebarCollapsible::Icon)
-                    .collapsed(collapsed)
-                    .w(SIDEBAR_WIDTH)
-                    .header(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .px_4()
-                            .py_3()
-                            .when(collapsed, |el| el.justify_center())
-                            .child(
-                                // 应用图标（内嵌 app-icon 资源，与关于页同一份）
-                                img(crate::assets::APP_ICON)
-                                    .size(px(24.))
-                                    .rounded(px(6.)),
-                            )
-                            .when(!collapsed, |el| {
-                                el.child(
-                                    div()
-                                        .text_base()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(brand_text),
-                                )
-                            }),
-                    )
-                    .footer(self.render_sidebar_footer(cx))
-                    .child(
-                        SidebarGroup::new(crate::i18n::t("shell.nav")).child(
-                            SidebarMenu::new().children(Page::ALL.into_iter().map(|page| {
-                                SidebarMenuItem::new(crate::i18n::t(page.label_key()))
-                                    .id(page.element_id())
-                                    .icon(page.icon())
-                                    .active(active == page)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.set_page(page, window, cx);
-                                    }))
-                            })),
-                        ),
-                    ),
-            )
-            .child(
-                v_flex()
+                h_flex()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .bg(background)
-                    .child(self.render_top_bar(cx))
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_sidebar(cx))
                     .child(
                         v_flex()
-                            .id("shell-content")
                             .flex_1()
-                            .min_h_0()
-                            .p_6()
-                            .child(self.render_page(cx)),
+                            .min_w_0()
+                            .h_full()
+                            .bg(background)
+                            .child(
+                                v_flex()
+                                    .id("shell-content")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .p_5()
+                                    .child(self.render_page(cx)),
+                            ),
                     ),
             )
             .when(modal_open, |el| el.child(update_modal))

@@ -11,10 +11,10 @@
 
 use std::path::Path;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
@@ -35,7 +35,9 @@ use watt_service::engine::EngineStateDto;
 
 use super::about::RELEASE_PAGE_URL;
 use crate::update::UpdateStatus;
-use super::{card, card_title, descriptions, format_datetime, hint, mono, service_call};
+use super::{
+    card, format_datetime, hint, icon_card_title, kv_list, kv_row, mono, service_call,
+};
 use crate::theme::ThemePref;
 use crate::update::UpdateStore;
 use crate::widgets::confirm::{confirm, ConfirmOptions};
@@ -263,11 +265,12 @@ fn form_field(
 ) -> Div {
     v_flex()
         .w_full()
-        .gap_2()
+        .gap_1p5()
         .child(
             div()
                 .text_sm()
                 .line_height(relative(1.4))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(label.into()),
         )
         .child(control)
@@ -275,7 +278,45 @@ fn form_field(
 }
 
 fn col(width: Pixels, child: impl IntoElement) -> Div {
-    div().w(width).child(child)
+    let min_w = if width < px(280.) { width } else { px(280.) };
+    div().flex_1().min_w(min_w).child(child)
+}
+
+/// macOS 系统设置风格的开关行：左侧标题（可带副说明），右侧开关，浅底色圆角卡片。
+/// 注意无障碍名称只挂在 `Switch` 上，外层纯文本不再重复 aria_label。
+fn switch_tile(
+    label: impl Into<SharedString>,
+    switch: Switch,
+    hint_text: Option<String>,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .w_full()
+        .min_h(px(58.))
+        .px_4()
+        .py_3()
+        .gap_4()
+        .items_center()
+        .justify_between()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(crate::theme::soft_surface(cx))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .line_height(relative(1.4))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .child(label.into()),
+                )
+                .when_some(hint_text, |el, h| el.child(hint(h, cx))),
+        )
+        .child(switch)
 }
 
 /* ===================== 页面 ===================== */
@@ -1466,12 +1507,18 @@ impl SettingsPage {
             .w_full()
             .gap_1()
             .p_1()
-            .rounded_lg()
+            .rounded(px(12.))
             .bg(cx.theme().muted)
             .children(ThemePref::ALL.into_iter().map(|pref| {
                 let label = crate::i18n::t(pref.label_key());
+                let icon = match pref {
+                    ThemePref::Light => IconName::Sun,
+                    ThemePref::Dark => IconName::Moon,
+                    ThemePref::Auto => IconName::Monitor,
+                };
                 Button::new(format!("settings-theme-{}", pref.as_str()))
                     .flex_1()
+                    .icon(icon)
                     .label(label.clone())
                     .accessibility_label(label)
                     .when(selected == pref, |b| b.primary())
@@ -1486,7 +1533,11 @@ impl SettingsPage {
         let theme_label = crate::i18n::t("settings.appearance");
         let language_label = crate::i18n::t("settings.language");
         card(cx)
-            .child(card_title(crate::i18n::t("settings.generalTitle")))
+            .child(icon_card_title(
+                IconName::Palette,
+                crate::i18n::t("settings.generalTitle"),
+                cx,
+            ))
             .child(
                 h_flex()
                     .w_full()
@@ -1539,6 +1590,7 @@ impl SettingsPage {
             None,
             cx,
         );
+
         let http_redirect_label = crate::i18n::t("settings.httpRedirect");
         let http_redirect_switch = Switch::new("settings-http-redirect")
             .checked(self.settings.enable_http_proxy_to_https)
@@ -1551,12 +1603,6 @@ impl SettingsPage {
                 this.settings.enable_http_proxy_to_https = *checked;
                 cx.notify();
             }));
-        let http_redirect_field = form_field(
-            http_redirect_label,
-            http_redirect_switch,
-            None,
-            cx,
-        );
 
         let socks5_label = crate::i18n::t("settings.socks5Enable");
         let socks5_switch = Switch::new("settings-socks5-enable")
@@ -1570,7 +1616,6 @@ impl SettingsPage {
                 this.settings.socks5_proxy_enable = *checked;
                 cx.notify();
             }));
-        let socks5_field = form_field(socks5_label, socks5_switch, None, cx);
 
         let socks5_port_label = crate::i18n::t("settings.socks5Port");
         let socks5_port_field = form_field(
@@ -1594,50 +1639,64 @@ impl SettingsPage {
                 this.settings.terminal_proxy_enable = *checked;
                 cx.notify();
             }));
-        let terminal_field = form_field(
-            terminal_label,
-            terminal_switch,
-            Some(crate::i18n::t("settings.terminalProxyHint")),
-            cx,
-        );
 
         card(cx)
-            .child(card_title(crate::i18n::t("settings.proxyTitle")))
+            .child(icon_card_title(
+                IconName::Globe,
+                crate::i18n::t("settings.proxyTitle"),
+                cx,
+            ))
             .child(
                 h_flex()
                     .w_full()
                     .gap_4()
                     .flex_wrap()
                     .child(col(COL2, mode_field))
-                    .child(col(COL2, port_field))
-                    .child(col(COL2, http_redirect_field)),
+                    .child(col(COL2, port_field)),
             )
             .child(
                 h_flex()
                     .w_full()
-                    .gap_4()
+                    .gap_3()
                     .flex_wrap()
-                    .child(col(COL2, socks5_field))
-                    .when(self.settings.socks5_proxy_enable, |el| {
-                        el.child(col(COL2, socks5_port_field))
-                    }),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(280.))
+                            .child(switch_tile(http_redirect_label, http_redirect_switch, None, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(280.))
+                            .child(switch_tile(socks5_label, socks5_switch, None, cx)),
+                    ),
             )
+            .when(self.settings.socks5_proxy_enable, |el| {
+                el.child(
+                    h_flex()
+                        .w_full()
+                        .gap_4()
+                        .flex_wrap()
+                        .child(col(COL2, socks5_port_field))
+                        .child(div().flex_1().min_w(px(280.))),
+                )
+            })
+            .child(switch_tile(
+                terminal_label,
+                terminal_switch,
+                Some(crate::i18n::t("settings.terminalProxyHint")),
+                cx,
+            ))
             .when(running, |el| {
                 el.child(
                     div()
-                        .text_sm()
+                        .text_xs()
                         .line_height(relative(1.6))
                         .text_color(warning)
                         .child(crate::i18n::t("settings.runningLockedHint")),
                 )
             })
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_4()
-                    .flex_wrap()
-                    .child(col(px(440.), terminal_field)),
-            )
     }
 
     fn render_two_level_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1650,14 +1709,12 @@ impl SettingsPage {
                 cx.notify();
             }));
         let mut card_el = card(cx)
-            .child(card_title(crate::i18n::t("settings.twoLevelTitle")))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_4()
-                    .flex_wrap()
-                    .child(col(COL2, form_field(enable_label, enable_switch, None, cx))),
-            );
+            .child(icon_card_title(
+                IconName::Network,
+                crate::i18n::t("settings.twoLevelTitle"),
+                cx,
+            ))
+            .child(switch_tile(enable_label, enable_switch, None, cx));
 
         if self.settings.two_level_agent.enable {
             let protocol_label = crate::i18n::t("settings.protocol");
@@ -1666,62 +1723,76 @@ impl SettingsPage {
             let username_label = crate::i18n::t("settings.username");
             let password_label = crate::i18n::t("settings.password");
 
-            card_el = card_el.child(
-                h_flex()
-                    .w_full()
-                    .gap_4()
-                    .flex_wrap()
-                    .child(col(
-                        COL2,
-                        form_field(
-                            protocol_label.clone(),
-                            Select::new(&self.two_level_type_select)
-                                .cleanable(true)
-                                .placeholder(crate::i18n::t("settings.protocolPlaceholder"))
-                                .accessibility_label(protocol_label),
-                            None,
-                            cx,
-                        ),
-                    ))
-                    .child(col(
-                        COL2,
-                        form_field(
-                            address_label.clone(),
-                            Input::new(&self.two_level_ip).aria_label(address_label),
-                            None,
-                            cx,
-                        ),
-                    ))
-                    .child(col(
-                        COL2,
-                        form_field(
-                            port_label.clone(),
-                            Input::new(&self.two_level_port).aria_label(port_label),
-                            None,
-                            cx,
-                        ),
-                    ))
-                    .child(col(
-                        COL2,
-                        form_field(
-                            username_label.clone(),
-                            Input::new(&self.two_level_username).aria_label(username_label),
-                            None,
-                            cx,
-                        ),
-                    ))
-                    .child(col(
-                        COL2,
-                        form_field(
-                            password_label.clone(),
-                            Input::new(&self.two_level_password)
-                                .mask_toggle()
-                                .aria_label(password_label),
-                            None,
-                            cx,
-                        ),
-                    )),
-            );
+            card_el = card_el
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_4()
+                        .flex_wrap()
+                        .child(col(
+                            COL2,
+                            form_field(
+                                protocol_label.clone(),
+                                Select::new(&self.two_level_type_select)
+                                    .cleanable(true)
+                                    .placeholder(crate::i18n::t("settings.protocolPlaceholder"))
+                                    .accessibility_label(protocol_label),
+                                None,
+                                cx,
+                            ),
+                        ))
+                        .child(col(
+                            COL2,
+                            form_field(
+                                address_label.clone(),
+                                Input::new(&self.two_level_ip).aria_label(address_label),
+                                None,
+                                cx,
+                            ),
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_4()
+                        .flex_wrap()
+                        .child(col(
+                            COL2,
+                            form_field(
+                                port_label.clone(),
+                                Input::new(&self.two_level_port).aria_label(port_label),
+                                None,
+                                cx,
+                            ),
+                        ))
+                        .child(col(
+                            COL2,
+                            form_field(
+                                username_label.clone(),
+                                Input::new(&self.two_level_username).aria_label(username_label),
+                                None,
+                                cx,
+                            ),
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_4()
+                        .flex_wrap()
+                        .child(col(
+                            COL2,
+                            form_field(
+                                password_label.clone(),
+                                Input::new(&self.two_level_password)
+                                    .mask_toggle()
+                                    .aria_label(password_label),
+                                None,
+                                cx,
+                            ),
+                        ))
+                        .child(div().flex_1().min_w(px(280.))),
+                );
         }
         card_el
     }
@@ -1779,9 +1850,11 @@ impl SettingsPage {
             row_el = row_el
                 .child(
                     Button::new(format!("dns-up-{row_id}"))
+                        .ghost()
                         .small()
+                        .icon(IconName::ArrowUp)
+                        .tooltip(move_up.clone())
                         .disabled(i == 0)
-                        .label("↑")
                         .accessibility_label(move_up.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.move_dns_server(i, -1, window, cx);
@@ -1789,9 +1862,11 @@ impl SettingsPage {
                 )
                 .child(
                     Button::new(format!("dns-down-{row_id}"))
+                        .ghost()
                         .small()
+                        .icon(IconName::ArrowDown)
+                        .tooltip(move_down.clone())
                         .disabled(last)
-                        .label("↓")
                         .accessibility_label(move_down.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.move_dns_server(i, 1, window, cx);
@@ -1799,9 +1874,11 @@ impl SettingsPage {
                 )
                 .child(
                     Button::new(format!("dns-remove-{row_id}"))
+                        .ghost()
                         .small()
-                        .danger()
-                        .label("✕")
+                        .icon(IconName::X)
+                        .text_color(cx.theme().danger)
+                        .tooltip(remove_label.clone())
                         .accessibility_label(remove_label.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.remove_dns_server(i, window, cx);
@@ -1858,7 +1935,11 @@ impl SettingsPage {
             }));
 
         card(cx)
-            .child(card_title(crate::i18n::t("settings.dnsTitle")))
+            .child(icon_card_title(
+                IconName::Globe,
+                crate::i18n::t("settings.dnsTitle"),
+                cx,
+            ))
             .child(form_field(
                 label,
                 list_control,
@@ -1882,74 +1963,104 @@ impl SettingsPage {
         let success = cx.theme().success;
         let danger = cx.theme().danger;
 
-        let status_list = DescriptionList::horizontal()
-            .columns(2)
-            .bordered(true)
-            .label_width(px(132.))
-            .small()
+        let trust_color = if status.installed { success } else { cx.theme().warning };
+        let days_color = if status.expired { danger } else { success };
+        let status_row = h_flex()
+            .w_full()
+            .gap_3()
             .child(
-                DescriptionItem::new(crate::i18n::t("settings.trustStatus")).value(
-                    if status.installed {
-                        Tag::success()
-                            .child(crate::i18n::t("settings.trusted"))
-                            .into_any_element()
-                    } else {
-                        Tag::warning()
-                            .child(crate::i18n::t("settings.untrusted"))
-                            .into_any_element()
-                    },
-                ),
+                v_flex()
+                    .flex_1()
+                    .gap_2()
+                    .p_3()
+                    .rounded(px(10.))
+                    .bg(crate::theme::soft_surface(cx))
+                    .child(hint(crate::i18n::t("settings.trustStatus"), cx))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(trust_color),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(trust_color)
+                                    .child(if status.installed {
+                                        crate::i18n::t("settings.trusted")
+                                    } else {
+                                        crate::i18n::t("settings.untrusted")
+                                    }),
+                            ),
+                    ),
             )
             .child(
-                DescriptionItem::new(crate::i18n::t("settings.daysRemaining")).value(
-                    div()
-                        .text_color(if status.expired { danger } else { success })
-                        .child(format!(
-                            "{} {}",
-                            status.days_remaining,
-                            crate::i18n::t("common.daysUnit")
-                        ))
-                        .into_any_element(),
-                ),
+                v_flex()
+                    .flex_1()
+                    .gap_2()
+                    .p_3()
+                    .rounded(px(10.))
+                    .bg(crate::theme::soft_surface(cx))
+                    .child(hint(crate::i18n::t("settings.daysRemaining"), cx))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(days_color)
+                            .child(format!(
+                                "{} {}",
+                                status.days_remaining,
+                                crate::i18n::t("common.daysUnit")
+                            )),
+                    ),
             );
 
         let mut card_el = card(cx)
-            .child(card_title(crate::i18n::t("settings.certTitle")))
-            .child(status_list);
+            .child(icon_card_title(
+                IconName::ShieldCheck,
+                crate::i18n::t("settings.certTitle"),
+                cx,
+            ))
+            .child(status_row);
 
         if let Some(info) = &self.cert_info {
             card_el = card_el.child(
-                descriptions(cx)
-                    .child(
-                        DescriptionItem::new(crate::i18n::t("settings.subject"))
-                            .value(info.subject.clone()),
-                    )
-                    .child(
-                        DescriptionItem::new(crate::i18n::t("settings.serial"))
-                            .value(mono(info.serial.clone(), cx).into_any_element()),
-                    )
-                    .child(
-                        DescriptionItem::new(crate::i18n::t("settings.notBefore"))
-                            .value(format_datetime(&info.not_before)),
-                    )
-                    .child(
-                        DescriptionItem::new(crate::i18n::t("settings.notAfter"))
-                            .value(format_datetime(&info.not_after)),
-                    )
-                    .child(
-                        DescriptionItem::new("SHA-1").value(
-                            mono(group_fingerprint(&info.sha1), cx)
-                                .text_xs()
-                                .into_any_element(),
-                        ),
-                    )
-                    .child(
-                        DescriptionItem::new("SHA-256").value(
-                            mono(group_fingerprint(&info.sha256), cx)
-                                .text_xs()
-                                .into_any_element(),
-                        ),
-                    ),
+                kv_list()
+                    .child(kv_row(
+                        crate::i18n::t("settings.subject"),
+                        div().child(info.subject.clone()),
+                        cx,
+                    ))
+                    .child(kv_row(
+                        crate::i18n::t("settings.serial"),
+                        mono(info.serial.clone(), cx).text_xs(),
+                        cx,
+                    ))
+                    .child(kv_row(
+                        crate::i18n::t("settings.notBefore"),
+                        div().child(format_datetime(&info.not_before)),
+                        cx,
+                    ))
+                    .child(kv_row(
+                        crate::i18n::t("settings.notAfter"),
+                        div().child(format_datetime(&info.not_after)),
+                        cx,
+                    ))
+                    .child(kv_row(
+                        "SHA-1",
+                        mono(group_fingerprint(&info.sha1), cx).text_xs(),
+                        cx,
+                    ))
+                    .child(kv_row(
+                        "SHA-256",
+                        mono(group_fingerprint(&info.sha256), cx).text_xs(),
+                        cx,
+                    )),
             );
         }
 
@@ -2071,7 +2182,17 @@ impl SettingsPage {
             }));
 
         let mut card_el = card(cx)
-            .child(card_title(crate::i18n::t("update.settingsTitle")))
+            .child(icon_card_title(
+                IconName::CloudDownload,
+                crate::i18n::t("update.settingsTitle"),
+                cx,
+            ))
+            .child(switch_tile(
+                auto_label,
+                auto_switch,
+                Some(crate::i18n::t("update.autoCheckHint")),
+                cx,
+            ))
             .child(
                 h_flex()
                     .w_full()
@@ -2080,21 +2201,13 @@ impl SettingsPage {
                     .child(col(
                         COL3,
                         form_field(
-                            auto_label,
-                            auto_switch,
-                            Some(crate::i18n::t("update.autoCheckHint")),
-                            cx,
-                        ),
-                    ))
-                    .child(col(
-                        COL3,
-                        form_field(
                             interval_label.clone(),
                             Input::new(&self.update_interval).aria_label(interval_label),
                             Some(crate::i18n::t("update.intervalHint")),
                             cx,
                         ),
-                    )),
+                    ))
+                    .child(div().flex_1()),
             )
             .child(form_field(
                 endpoint_label.clone(),

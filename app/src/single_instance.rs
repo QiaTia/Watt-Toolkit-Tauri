@@ -217,6 +217,15 @@ mod imp {
                     size,
                 );
             }
+            // 自绘顶栏后请求系统圆角（Windows 11 DWMWA_WINDOW_CORNER_PREFERENCE=33,
+            // DWMWCP_ROUND=2；Windows 10 不支持该属性，忽略失败即可）。
+            let corner: i32 = 2;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                33,
+                &corner as *const i32 as *const core::ffi::c_void,
+                size,
+            );
         }
     }
 }

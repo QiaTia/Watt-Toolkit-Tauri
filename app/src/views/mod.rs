@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -50,23 +50,47 @@ where
     crate::services::runtime().spawn(fut).await.ok()
 }
 
-/// 页面卡片容器：对齐 antd `a-card :bordered="false"`（卡片底色 + 圆角 + 细边框，内边距 24）
+/// 页面卡片容器：14px 圆角 + 细边框 + 浅色模式柔和投影，内边距 20。
 pub(crate) fn card(cx: &App) -> Div {
     v_flex()
-        .p_6()
-        .gap_3()
-        .rounded_lg()
+        .p_5()
+        .gap_4()
+        .rounded(px(14.))
         .border_1()
         .border_color(cx.theme().border)
         .bg(crate::theme::card_bg(cx))
+        .when(!cx.theme().is_dark(), |el| el.shadow_sm())
 }
 
-/// 卡片标题（对齐 `a-card` 的 title：16px 半粗）
+/// 卡片标题（16px 半粗）
 pub(crate) fn card_title(text: impl Into<SharedString>) -> Div {
     div()
         .text_base()
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
+}
+
+/// 带品牌色小图标徽标的卡片标题（统一各页面卡片头部视觉）
+pub(crate) fn icon_card_title(
+    icon: IconName,
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .size(px(26.))
+                .rounded(px(8.))
+                .bg(crate::theme::primary_soft(cx))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .child(Icon::new(icon).size(px(15.)).text_color(cx.theme().primary)),
+        )
+        .child(card_title(text))
 }
 
 /// 次级说明文字（`type="secondary"`，13px）
@@ -85,14 +109,43 @@ pub(crate) fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// 描述列表（对齐 `a-descriptions :column="1" size="small"`）
-pub(crate) fn descriptions(_cx: &App) -> gpui_kit::component::description_list::DescriptionList {
-    use gpui_kit::component::description_list::DescriptionList;
-    DescriptionList::horizontal()
-        .columns(1)
-        .bordered(true)
-        .label_width(px(104.))
-        .small()
+/// 等宽路径文本：在 `\` 后插入零宽断行点，避免整段无空格路径回退到盘符后断行。
+pub(crate) fn mono_path(path: &str, cx: &App) -> Div {
+    mono(path.replace('\\', "\\\u{200b}"), cx).text_xs()
+}
+
+/// 键值信息列表容器（替代组件库 DescriptionList，避免值列在 flex 中折行错位）
+pub(crate) fn kv_list() -> Div {
+    v_flex().w_full().gap_2().py_1()
+}
+
+/// 键值信息行：左侧固定宽度次级标签，右侧自适应剩余宽度并正常换行。
+pub(crate) fn kv_row(
+    label: impl Into<SharedString>,
+    value: impl IntoElement,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap_4()
+        .child(
+            div()
+                .w(px(104.))
+                .flex_shrink_0()
+                .text_sm()
+                .line_height(relative(1.5))
+                .text_color(cx.theme().muted_foreground)
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .line_height(relative(1.5))
+                .child(value),
+        )
 }
 
 /// 轻量分页条（上一页 / 当前页 / 下一页）。
@@ -133,11 +186,6 @@ pub(crate) fn pager(
                 .disabled(page >= total_pages)
                 .on_click(on_next),
         )
-}
-
-/// 状态圆点（对齐 `a-badge :status`）
-pub(crate) fn status_dot(color: Hsla) -> Div {
-    div().size(px(8.)).rounded_full().bg(color).flex_shrink_0()
 }
 
 /// 字节数人类可读格式（对齐 `ui/src/utils/format.ts::formatBytes`）

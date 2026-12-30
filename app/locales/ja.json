@@ -20,7 +20,12 @@
     "saveFailed": "保存に失敗しました。ログを確認してください",
     "up": "アップロード",
     "down": "ダウンロード",
-    "daysUnit": "日"
+    "daysUnit": "日",
+    "toggleSidebar": "サイドバーを切り替え",
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "restore": "元に戻す",
+    "closeToTray": "トレイに隠す"
   },
   "home": {
     "runningHint": "トラフィックはローカルプロキシ経由で転送されています",

@@ -16,6 +16,7 @@ use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
@@ -34,7 +35,7 @@ use watt_service::accelerate::{
 use watt_service::engine::{EngineStartParams, EngineStateDto, FlowStatsDto, ProbeSummary};
 
 use super::{
-    card, card_title, engine_state_label_key, format_bytes, service_call, status_dot,
+    card, engine_state_label_key, format_bytes, icon_card_title, service_call,
 };
 
 /// 模式按钮顺序（与 Vue `modeOptions` 一致）
@@ -1341,21 +1342,30 @@ impl AcceleratorPage {
             (cx.theme().muted_foreground, self.current_mode_description())
         };
 
+        let callout_bg = if running {
+            cx.theme().warning.opacity(0.1)
+        } else {
+            crate::theme::soft_surface(cx)
+        };
+
         card(cx)
-            .child(card_title(crate::i18n::t("accel.modeTitle")))
+            .child(icon_card_title(
+                IconName::Gauge,
+                crate::i18n::t("accel.modeTitle"),
+                cx,
+            ))
             .child(
                 h_flex()
                     .w_full()
                     .gap_1()
                     .p_1()
-                    .rounded_lg()
+                    .rounded(px(12.))
                     .bg(track)
                     .children(MODES.into_iter().map(|mode| {
                         let label = mode_label(mode);
                         let disabled = running
                             || (mode == ProxyMode::Hosts && cfg!(target_os = "macos"));
                         Button::new(format!("accel-mode-{}", mode.as_str()))
-                            .large()
                             .flex_1()
                             .label(label.clone())
                             .accessibility_label(label)
@@ -1368,12 +1378,33 @@ impl AcceleratorPage {
                     })),
             )
             .child(
-                div()
-                    .mt_1()
-                    .text_sm()
-                    .line_height(relative(1.6))
-                    .text_color(desc_color)
-                    .child(desc),
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(10.))
+                    .bg(callout_bg)
+                    .child(
+                        Icon::new(IconName::Info)
+                            .size(px(15.))
+                            .text_color(desc_color)
+                            .mt(px(2.)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .line_height(relative(1.6))
+                            .text_color(if running {
+                                desc_color
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(desc),
+                    ),
             )
     }
 
@@ -1382,7 +1413,7 @@ impl AcceleratorPage {
         let busy = self.busy();
         let muted = cx.theme().muted_foreground;
         let state = self.state.clone();
-        let dot_color = if running {
+        let accent = if running {
             cx.theme().success
         } else if matches!(state, EngineStateDto::Error { .. }) {
             cx.theme().danger
@@ -1401,20 +1432,34 @@ impl AcceleratorPage {
         });
         let probe_text = self.probe_text();
         let stats = self.stats.clone();
-        let stat_block = |key: &'static str, value: String| {
-            v_flex()
-                .gap_1()
+        let stat_block = |key: &'static str, icon: IconName, value: String, icon_color: Hsla| {
+            h_flex()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py_2p5()
+                .rounded(px(12.))
+                .bg(crate::theme::soft_surface(cx))
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(crate::i18n::t(key)),
+                        .size(px(30.))
+                        .rounded(px(9.))
+                        .bg(icon_color.opacity(0.14))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(icon).size(px(16.)).text_color(icon_color)),
                 )
                 .child(
-                    div()
-                        .text_2xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(value),
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_xs().text_color(muted).child(crate::i18n::t(key)))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(value),
+                        ),
                 )
         };
 
@@ -1430,25 +1475,60 @@ impl AcceleratorPage {
                             .items_center()
                             .gap_3()
                             .min_w_0()
-                            .child(status_dot(dot_color))
                             .child(
                                 div()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(label),
+                                    .size(px(46.))
+                                    .rounded(px(13.))
+                                    .bg(accent.opacity(0.14))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .child(
+                                        Icon::new(IconName::Rocket)
+                                            .size(px(22.))
+                                            .text_color(accent),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .min_w_0()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_lg()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .size(px(8.))
+                                                    .rounded_full()
+                                                    .bg(accent),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(if running {
+                                                probe_text.clone()
+                                            } else {
+                                                crate::i18n::t("home.idleHint")
+                                            }),
+                                    ),
                             )
                             .when_some(error_message, |el, msg| {
-                                el.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(cx.theme().danger)
-                                        .child(msg),
-                                )
+                                el.child(div().text_sm().text_color(cx.theme().danger).child(msg))
                             }),
                     )
                     .child(
                         Button::new("accel-toggle")
-                            .large()
+                            .icon(IconName::Power)
                             .loading(busy)
                             .label(toggle_label.clone())
                             .accessibility_label(toggle_label)
@@ -1459,22 +1539,20 @@ impl AcceleratorPage {
             )
             .when(running, |el| {
                 el.child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(probe_text),
-                )
-                .child(
                     h_flex()
-                        .gap_8()
-                        .mt_1()
+                        .gap_3()
+                        .w_full()
                         .child(stat_block(
                             "common.up",
+                            IconName::ArrowUp,
                             format_bytes(stats.up_bytes),
+                            cx.theme().primary,
                         ))
                         .child(stat_block(
                             "common.down",
+                            IconName::ArrowDown,
                             format_bytes(stats.down_bytes),
+                            cx.theme().success,
                         )),
                 )
             })
@@ -1493,10 +1571,10 @@ impl AcceleratorPage {
             .w_full()
             .items_center()
             .gap_2()
-            .px_2()
-            .py_1()
+            .px_3()
+            .py_1p5()
             .rounded_md()
-            .hover(|s| s.bg(cx.theme().background))
+            .hover(|s| s.bg(crate::theme::neutral_hover(cx)))
             .when(depth > 0, |el| el.pl(px(32. * depth as f32)))
             .child(
                 div().flex_1().min_w_0().child(
@@ -1558,9 +1636,9 @@ impl AcceleratorPage {
             .id(format!("accel-group-header-{}", group.id))
             .items_center()
             .gap_2()
-            .px_2()
-            .py_1p5()
-            .rounded_md()
+            .px_3()
+            .py_2()
+            .rounded_t(px(11.))
             .hover(|s| s.bg(cx.theme().list_hover))
             .child(
                 Checkbox::new(format!("accel-group-check-{}", group.id))
@@ -1629,9 +1707,13 @@ impl AcceleratorPage {
         let mut wrap = v_flex()
             .id(format!("accel-group-{}", group.id))
             .w_full()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(cx.theme().border.opacity(0.85))
+            .bg(cx.theme().background)
             .child(header);
         if open {
-            let mut rows = v_flex().w_full().pl(px(4.)).pb_2().gap_1();
+            let mut rows = v_flex().w_full().px_1().pb_2().gap_0p5();
             for p in &group.items {
                 rows = rows.child(self.render_project(p, 0, entity, cx));
             }
@@ -1669,7 +1751,11 @@ impl AcceleratorPage {
                     h_flex()
                         .items_center()
                         .gap_2()
-                        .child(card_title(crate::i18n::t("accel.projectsTitle")))
+                        .child(icon_card_title(
+                            IconName::Rocket,
+                            crate::i18n::t("accel.projectsTitle"),
+                            cx,
+                        ))
                         .when_some(source, |el, src| el.child(source_tag(&src))),
                 )
                 .child(
@@ -1724,17 +1810,40 @@ impl AcceleratorPage {
                     .child(Skeleton::new().h(px(18.))),
             );
         } else {
+            let ratio = if total > 0 {
+                checked as f32 / total as f32
+            } else {
+                0.0
+            };
             card_el = card_el.child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_3()
                     .child(
-                        rust_i18n::t!(
-                            "accel.checkedSummary",
-                            checked = checked,
-                            total = total
-                        )
-                        .to_string(),
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .flex_shrink_0()
+                            .child(
+                                rust_i18n::t!(
+                                    "accel.checkedSummary",
+                                    checked = checked,
+                                    total = total
+                                )
+                                .to_string(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(80.))
+                            .child(
+                                Progress::new("accel-checked-progress")
+                                    .xsmall()
+                                    .color(cx.theme().primary)
+                                    .value(ratio * 100.),
+                            ),
                     ),
             );
             if visible.is_empty() {
@@ -1752,7 +1861,7 @@ impl AcceleratorPage {
                 );
             } else {
                 let entity = cx.entity();
-                let mut list = v_flex().w_full().gap_1();
+                let mut list = v_flex().w_full().gap_2();
                 for group in &visible {
                     list = list.child(self.render_group(group, &entity, cx));
                 }
@@ -1765,7 +1874,11 @@ impl AcceleratorPage {
     fn render_hint_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let port = self.forward_port();
         card(cx)
-            .child(card_title(crate::i18n::t("accel.hintTitle")))
+            .child(icon_card_title(
+                IconName::Info,
+                crate::i18n::t("accel.hintTitle"),
+                cx,
+            ))
             .child(
                 div()
                     .text_sm()

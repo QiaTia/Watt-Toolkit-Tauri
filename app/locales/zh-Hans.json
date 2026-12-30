@@ -20,7 +20,12 @@
     "saveFailed": "保存失败，请查看日志",
     "up": "上行",
     "down": "下行",
-    "daysUnit": "天"
+    "daysUnit": "天",
+    "toggleSidebar": "切换侧栏",
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "restore": "还原",
+    "closeToTray": "隐藏到托盘"
   },
   "home": {
     "runningHint": "流量正通过本地代理转发",

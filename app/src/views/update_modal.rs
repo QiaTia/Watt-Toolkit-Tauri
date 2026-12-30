@@ -484,7 +484,7 @@ impl Render for UpdateModal {
             .occlude()
             .w(px(620.))
             .max_h(px(600.))
-            .rounded_lg()
+            .rounded(px(16.))
             .border_1()
             .border_color(cx.theme().border)
             .bg(crate::theme::card_bg(cx))
@@ -496,13 +496,36 @@ impl Render for UpdateModal {
                     .justify_between()
                     .gap_3()
                     .px_6()
-                    .pt_4()
-                    .pb_3()
+                    .pt_5()
+                    .pb_4()
+                    .border_b_1()
+                    .border_color(cx.theme().border.opacity(0.7))
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                        h_flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .size(px(34.))
+                                    .rounded(px(10.))
+                                    .bg(crate::theme::primary_soft(cx))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        gpui_kit::component::Icon::new(
+                                            gpui_kit::assets::IconName::CloudDownload,
+                                        )
+                                        .size(px(18.))
+                                        .text_color(cx.theme().primary),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            ),
                     )
                     .when(!busy, |el| {
                         el.child(
@@ -510,14 +533,15 @@ impl Render for UpdateModal {
                                 .ghost()
                                 .small()
                                 .icon(gpui_kit::assets::IconName::X)
-                                .accessibility_label(close_label)
+                                .accessibility_label(close_label.clone())
+                                .tooltip(close_label)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.store.update(cx, |store, cx| store.close_modal(cx));
                                 })),
                         )
                     }),
             )
-            .child(body)
+            .child(body.pt_3())
             .child(footer);
 
         let focus = self.focus.clone();

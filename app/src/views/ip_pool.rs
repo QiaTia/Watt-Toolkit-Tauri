@@ -33,7 +33,7 @@ use watt_config::CommunityHostsSettings;
 use watt_service::community_hosts::CommunityHostsForm;
 use watt_service::ip_pool::{BuiltinPoolDto, DomainPoolDto, PoolDomainDto};
 
-use super::{card, hint, mono, pager, service_call};
+use super::{card, hint, icon_card_title, mono, pager, service_call};
 use crate::widgets::confirm::{confirm, ConfirmOptions};
 
 /// 总览每页条数（对齐 Vue `pagination.pageSize = 15`）
@@ -213,19 +213,21 @@ fn form_field(
 ) -> Div {
     v_flex()
         .w_full()
-        .gap_2()
+        .gap_1p5()
         .child(
             div()
                 .text_sm()
                 .line_height(relative(1.4))
+                .font_weight(FontWeight::MEDIUM)
                 .child(label.into()),
         )
         .child(control)
         .when_some(hint_text, |el, h| el.child(hint(h, cx)))
 }
 
-/// 卡片标题行：标题 + 次级摘要（可换行）+ 右侧操作区
+/// 卡片标题行：图标标题 + 次级摘要（可换行）+ 右侧操作区
 fn card_header(
+    icon: IconName,
     title: impl Into<SharedString>,
     sub: Option<String>,
     right: impl IntoElement,
@@ -243,12 +245,7 @@ fn card_header(
                 .gap_2()
                 .min_w_0()
                 .flex_wrap()
-                .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title.into()),
-                )
+                .child(icon_card_title(icon, title, cx))
                 .when_some(sub, |el, s| {
                     el.child(
                         div()
@@ -271,8 +268,8 @@ fn card_header(
 fn table_frame(cx: &App) -> Div {
     v_flex()
         .w_full()
-        .mt_3()
-        .rounded_md()
+        .mt_2()
+        .rounded(px(12.))
         .border_1()
         .border_color(cx.theme().border)
 }
@@ -282,10 +279,10 @@ fn table_head(cx: &App) -> Div {
     h_flex()
         .w_full()
         .items_center()
-        .px_2()
-        .py_2()
-        .rounded_t(px(6.))
-        .bg(cx.theme().muted)
+        .px_3()
+        .py_2p5()
+        .rounded_t(px(11.))
+        .bg(crate::theme::soft_surface(cx))
         .border_b_1()
         .border_color(cx.theme().border)
         .text_xs()
@@ -1342,7 +1339,7 @@ impl IpPoolPage {
         }
 
         let mut el = card(cx)
-            .child(card_header(summary, sub, right, cx))
+            .child(card_header(IconName::Globe, summary, sub, right, cx))
             .child(hint(crate::i18n::t("pool.hint"), cx));
 
         if let Some(err) = &self.error {
@@ -1392,7 +1389,7 @@ impl IpPoolPage {
                 let count_tag = if d.ips.is_empty() {
                     Tag::secondary().child(d.ips.len().to_string())
                 } else {
-                    Tag::info().child(d.ips.len().to_string())
+                    Tag::secondary().child(d.ips.len().to_string())
                 };
 
                 let edit_button = Button::new(format!("pool-edit-{host}"))
@@ -1460,7 +1457,7 @@ impl IpPoolPage {
                     .w_full()
                     .items_center()
                     .gap_1()
-                    .px_2()
+                    .px_3()
                     .py_1p5()
                     .child(div().w(px(24.)).flex_shrink_0().child(expand_button))
                     .child(
@@ -1747,7 +1744,7 @@ impl IpPoolPage {
                     .w(px(64.))
                     .flex_shrink_0()
                     .justify_end()
-                    .child(Tag::info().child(count.to_string()))
+                    .child(Tag::secondary().child(count.to_string()))
             } else {
                 h_flex()
                     .w(px(64.))
@@ -1765,7 +1762,7 @@ impl IpPoolPage {
                 .w_full()
                 .items_center()
                 .gap_1()
-                .px_2()
+                .px_3()
                 .py_1p5()
                 .child(div().w(px(24.)).flex_shrink_0().child(expand_button))
                 .child(
@@ -1817,6 +1814,7 @@ impl IpPoolPage {
 
         card(cx)
             .child(card_header(
+                IconName::Network,
                 crate::i18n::t("pool.overviewTitle"),
                 Some(summary),
                 search_input,
@@ -1878,7 +1876,7 @@ impl IpPoolPage {
                 .w_full()
                 .items_center()
                 .gap_1()
-                .px_2()
+                .px_3()
                 .py_1p5()
                 .child(div().w(px(24.)).flex_shrink_0().child(expand_button))
                 .child(
@@ -1929,6 +1927,7 @@ impl IpPoolPage {
 
         card(cx)
             .child(card_header(
+                IconName::Info,
                 crate::i18n::t("pool.builtinTitle"),
                 Some(summary),
                 Tag::secondary().child(crate::i18n::t("pool.readonly")),
@@ -1982,6 +1981,7 @@ impl IpPoolPage {
 
         let mut el = card(cx)
             .child(card_header(
+                IconName::CloudDownload,
                 crate::i18n::t("pool.communityTitle"),
                 Some(crate::i18n::t("pool.communitySub")),
                 status_tag,

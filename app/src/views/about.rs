@@ -3,7 +3,6 @@
 //! 平台与数据目录 / 开源许可与项目链接。
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::description_list::DescriptionItem;
 use gpui_kit::component::link::Link;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _};
@@ -11,7 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use watt_service::app_info::AppInfo;
 
-use super::{card, descriptions, mono};
+use super::{card, kv_list, kv_row, mono_path};
 use crate::update::{UpdateStatus, UpdateStore};
 
 /// 手动下载兜底地址（更新检查全部失败时的出口，与 Vue `RELEASE_PAGE_URL` 一致）
@@ -115,18 +114,28 @@ impl Render for AboutPage {
             .child(
                 card(cx)
                     .items_center()
-                    .pt_8()
-                    .pb_6()
+                    .pt_10()
+                    .pb_8()
+                    .px_8()
+                    .gap_0()
                     .child(
-                        img(crate::assets::APP_ICON)
-                            .size(px(72.))
-                            .rounded(px(16.)),
+                        div()
+                            .p_2()
+                            .rounded(px(22.))
+                            .bg(crate::theme::soft_surface(cx))
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .child(
+                                img(crate::assets::APP_ICON)
+                                    .size(px(76.))
+                                    .rounded(px(16.)),
+                            ),
                     )
                     .child(
                         div()
                             .mt_4()
                             .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::BOLD)
                             .child("Watt Toolkit"),
                     )
                     .child(
@@ -140,7 +149,7 @@ impl Render for AboutPage {
                     .child(
                         div()
                             .mt_4()
-                            .max_w(px(420.))
+                            .max_w(px(440.))
                             .text_sm()
                             .text_center()
                             .line_height(relative(1.8))
@@ -153,9 +162,11 @@ impl Render for AboutPage {
                             .mt_6()
                             .items_center()
                             .justify_center()
-                            .gap_2()
+                            .gap_3()
                             .child(
                                 Button::new("about-check-update")
+                                    .when(!has_update, |b| b.primary())
+                                    .icon(gpui_kit::assets::IconName::CloudDownload)
                                     .loading(checking)
                                     .label(check_label.clone())
                                     .accessibility_label(check_label)
@@ -194,7 +205,7 @@ impl Render for AboutPage {
                     .when_some(hint_entry, |el, (text, is_error)| {
                         el.child(
                             div()
-                                .mt_2()
+                                .mt_3()
                                 .max_w(px(480.))
                                 .text_xs()
                                 .text_center()
@@ -205,17 +216,28 @@ impl Render for AboutPage {
                     })
                     .when_some(info, |el, info| {
                         el.child(
-                            div().mt_6().w(px(480.)).child(
-                                descriptions(cx)
-                                    .child(
-                                        DescriptionItem::new(crate::i18n::t("about.platform"))
-                                            .value(info.platform.clone()),
-                                    )
-                                    .child(
-                                        DescriptionItem::new(crate::i18n::t("about.dataDir"))
-                                            .value(mono(info.data_dir.clone(), cx).into_any_element()),
-                                    ),
-                            ),
+                            div()
+                                .mt_8()
+                                .w_full()
+                                .max_w(px(540.))
+                                .p_4()
+                                .rounded(px(12.))
+                                .bg(crate::theme::soft_surface(cx))
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .child(
+                                    kv_list()
+                                        .child(kv_row(
+                                            crate::i18n::t("about.platform"),
+                                            div().child(info.platform.clone()),
+                                            cx,
+                                        ))
+                                        .child(kv_row(
+                                            crate::i18n::t("about.dataDir"),
+                                            mono_path(&info.data_dir, cx),
+                                            cx,
+                                        )),
+                                ),
                         )
                     })
                     .child(

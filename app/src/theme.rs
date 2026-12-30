@@ -7,10 +7,11 @@
 //!   | token | 浅色 | 深色 |
 //!   |---|---|---|
 //!   | `--bg` / background | `#f5f5f5` | `#000000` |
-//!   | `--bg-card` / sidebar、popover | `#ffffff` | `#141414` |
-//!   | `--text` / foreground | `rgba(0,0,0,.88)` | `rgba(255,255,255,.85)` |
-//!   | `--text-secondary` / muted_foreground | `rgba(0,0,0,.45)` | `rgba(255,255,255,.45)` |
-//!   | `--border` / border、sidebar_border | `#f0f0f0` | `#303030` |
+//!   | `--bg-card` / card、popover | `#ffffff` | `#16171c` |
+//!   | sidebar / 顶栏底色 | `#f7f8fa` | `#0f1014` |
+//!   | `--text` / foreground | `rgba(0,0,0,.88)` | `rgba(255,255,255,.88)` |
+//!   | `--text-secondary` / muted_foreground | `rgba(0,0,0,.5)` | `rgba(255,255,255,.52)` |
+//!   | `--border` / border、sidebar_border | `#e7e9ef` | `#262830` |
 //!   | `--primary` / primary、ring | `#247bc7` | `#5a9cd5` |
 //!   | `--success` / `--danger` / `--warning` | `#22c55e` / `#ef4444` / `#f59e0b` | 同左 |
 //! - 原生标题栏（Windows `DWMWA_USE_IMMERSIVE_DARK_MODE`）同步为当前明暗，避免深色界面
@@ -113,33 +114,63 @@ fn hsla(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
-/// 卡片背景（对齐 `base.css` 的 `--bg-card`：浅色 `#ffffff` / 深色 `#141414`）。
-///
-/// gpui-kit 主题没有独立的 card token（`popover`/`sidebar` 同为该色，但语义不同），
-/// 这里按当前明暗直接取色，供 `views` 的卡片容器统一使用。
+/// 卡片背景（浅色纯白 / 深色柔和炭灰 `#16171c`，比纯黑背景略亮一档以拉开层次）。
 pub fn card_bg(cx: &gpui_kit::App) -> Hsla {
     if cx.theme().is_dark() {
-        hsla(0x141414)
+        hsla(0x16171c)
     } else {
         hsla(0xffffff)
     }
 }
 
-/// 把 `base.css` 的设计令牌写入 gpui-kit 主题（`theme.colors` 与 `theme.tokens` 由
+/// 侧栏 / 一体化顶栏底色（Mac 风格：比内容区略柔的冷灰 / 深炭色）。
+pub fn sidebar_bg(cx: &gpui_kit::App) -> Hsla {
+    if cx.theme().is_dark() {
+        hsla(0x0f1014)
+    } else {
+        hsla(0xf7f8fa)
+    }
+}
+
+/// 卡片内部的次级面板底色（统计块、分组容器、信息提示框等）。
+pub fn soft_surface(cx: &gpui_kit::App) -> Hsla {
+    if cx.theme().is_dark() {
+        hsla(0x1d1f27)
+    } else {
+        hsla(0xf4f5f8)
+    }
+}
+
+/// 品牌色浅底色（导航选中态、图标徽标底、轻量强调块）。
+pub fn primary_soft(cx: &gpui_kit::App) -> Hsla {
+    cx.theme().primary.opacity(if cx.theme().is_dark() { 0.2 } else { 0.11 })
+}
+
+/// 中性悬停底色（列表行、幽灵按钮、导航项 hover）。
+pub fn neutral_hover(cx: &gpui_kit::App) -> Hsla {
+    if cx.theme().is_dark() {
+        hsla(0xffffff).opacity(0.06)
+    } else {
+        hsla(0x0f172a).opacity(0.045)
+    }
+}
+
+/// 把品牌色与现代化视觉令牌写入 gpui-kit 主题（`theme.colors` 与 `theme.tokens` 由
 /// [`Theme::update`] 统一协调，避免两处颜色漂移）。
 fn apply_brand_tokens(theme: &mut Theme, dark: bool) {
     let background = if dark { hsla(0x000000) } else { hsla(0xf5f5f5) };
-    let card = if dark { hsla(0x141414) } else { hsla(0xffffff) };
-    let border = if dark { hsla(0x303030) } else { hsla(0xf0f0f0) };
+    let card = if dark { hsla(0x16171c) } else { hsla(0xffffff) };
+    let sidebar = if dark { hsla(0x0f1014) } else { hsla(0xf7f8fa) };
+    let border = if dark { hsla(0x262830) } else { hsla(0xe7e9ef) };
     let foreground = if dark {
-        hsla(0xffffff).opacity(0.85)
+        hsla(0xffffff).opacity(0.88)
     } else {
         hsla(0x000000).opacity(0.88)
     };
     let muted_foreground = if dark {
-        hsla(0xffffff).opacity(0.45)
+        hsla(0xffffff).opacity(0.52)
     } else {
-        hsla(0x000000).opacity(0.45)
+        hsla(0x000000).opacity(0.5)
     };
     let primary = if dark {
         hsla(0x5a9cd5)
@@ -156,14 +187,17 @@ fn apply_brand_tokens(theme: &mut Theme, dark: bool) {
 
     theme.colors.background = background;
     theme.colors.foreground = foreground;
+    theme.colors.muted = if dark { hsla(0x1e2028) } else { hsla(0xeceef3) };
     theme.colors.muted_foreground = muted_foreground;
     theme.colors.border = border;
-    theme.colors.sidebar = card;
+    theme.colors.sidebar = sidebar;
     theme.colors.sidebar_foreground = foreground;
     theme.colors.sidebar_border = border;
     theme.colors.sidebar_accent = primary_tint;
     theme.colors.sidebar_accent_foreground = primary;
-    theme.colors.popover = card;
+    theme.colors.title_bar = sidebar;
+    theme.colors.title_bar_border = border;
+    theme.colors.popover = if dark { hsla(0x1b1d23) } else { card };
     theme.colors.popover_foreground = foreground;
     theme.colors.primary = primary;
     // 品牌色系的实心按钮/标签统一白字（尤其深色主题下 gpui-kit 默认前景会落到深色，

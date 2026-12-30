@@ -20,7 +20,12 @@
     "saveFailed": "儲存失敗，請查看日誌",
     "up": "上行",
     "down": "下行",
-    "daysUnit": "天"
+    "daysUnit": "天",
+    "toggleSidebar": "切換側邊欄",
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "restore": "還原",
+    "closeToTray": "隱藏到系統匣"
   },
   "home": {
     "runningHint": "流量正透過本機代理轉發",
