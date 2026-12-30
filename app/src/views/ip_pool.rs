@@ -1386,11 +1386,7 @@ impl IpPoolPage {
                         move |this, _, _, cx| this.toggle_host_expanded(host.clone(), cx)
                     }));
 
-                let count_tag = if d.ips.is_empty() {
-                    Tag::secondary().child(d.ips.len().to_string())
-                } else {
-                    Tag::secondary().child(d.ips.len().to_string())
-                };
+                let count_tag = Tag::secondary().child(d.ips.len().to_string());
 
                 let edit_button = Button::new(format!("pool-edit-{host}"))
                     .text()

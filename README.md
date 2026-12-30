@@ -108,7 +108,7 @@ APP_BIN=target/release/watt-toolkit-gpui VERSION=1.0.0-gpui.1 ARCH=aarch64 \
 
 - **Windows**：全量功能与真机验收（含静默升级、关闭隐藏到托盘、单实例唤起）。
 - **macOS**：支持构建、`.app` 打包、Gatekeeper 脚本与更新；特权与单实例/隐藏待 mac 真机验收。
-- **静止主界面内存对比**（Windows x86_64，隔离数据目录，含全部子进程）：Tauri 0.6.0 约 396 MB Working Set / 260 MB Private（7 进程，含 6 个 WebView2）；GPUI 1.0.0-gpui.1 约 81 MB / 68 MB（1 主进程），常驻内存下降约 **75%–80%**。安装器体积由 7.47 MiB 增至 11.02 MiB（原生静态链接），冷启动窗口可见耗时基本持平。详细数据见规划 §22.3。
+- **体积与静止主界面内存**（Windows x86_64，隔离数据目录，含全部子进程）：Tauri 0.6.0 主程序 25.5 MiB / 安装包 7.47 MiB、约 396 MB Working Set / 268 MB Private（7 进程，含 6 个 WebView2）；GPUI 1.0.0-gpui.1 体积优化后主程序 **16.91 MiB** / 安装包 **5.79 MiB**、约 59 MB Working Set / 61 MB Private（1 主进程，无 conhost），较 Tauri 基线体积下降约 **30%–34%**、常驻内存下降约 **77%–85%**。详细数据与优化明细见规划 §22.3、§24。
 
 ## 文档索引
 

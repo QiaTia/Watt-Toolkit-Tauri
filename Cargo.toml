@@ -20,7 +20,16 @@ license = "GPL-3.0"
 repository = "https://github.com/WattToolkit/WattToolkit"
 
 [workspace.dependencies]
-tokio = { version = "1", features = ["full"] }
+# 仅启用实际使用的 tokio 模块（net/io-util/time/sync/rt/macros），
+# 避免 full 拉入 signal/process/fs 等未用能力
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "time",
+    "sync",
+] }
 futures = "0.3"
 libc = "0.2"
 hyper = { version = "1", features = ["full"] }
@@ -63,6 +72,12 @@ watt-cloud = { path = "crates/watt-cloud" }
 watt-service = { path = "crates/watt-service" }
 
 [profile.release]
+# GPUI 客户端为单文件静态分发，体积优先：
+# opt-level="z" 减少代码膨胀；panic="abort" 去掉 unwind 表与 landing pad；
+# fat LTO + 单 CGU 跨 crate 内联去重；strip="symbols" 去除符号表。
 lto = true
 codegen-units = 1
-strip = true
+opt-level = "z"
+panic = "abort"
+strip = "symbols"
+incremental = false

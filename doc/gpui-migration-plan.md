@@ -906,3 +906,51 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 | 真机主动启动 | 标题 `Watt Toolkit`、内存约 65 MB、conhost 零新增；`ProxyEnable=0`、hosts 无 `Steam++` |
 | 数据保留 | 7 个核心文件（证书、设置、IP 池、加速项目）SHA-256 与升级前完全一致 |
 
+## §24 打包体积优化（5ed2c46 后）
+
+### 24.1 根因
+
+GPUI 0.3 / gpui-kit 1.2 为单文件静态分发，M6 实测主程序 42.9 MiB、安装包 11.02 MiB，明显大于 Tauri 0.6.0（25.5 MiB / 7.47 MiB）。用 `cargo bloat --release --bin watt-toolkit-gpui --crates` 定位 `.text` 32.59 MiB、`.rdata` 8.54 MiB、`.pdata` 1.12 MiB：
+
+- `[profile.release]` 仅有 `lto = true / codegen-units = 1 / strip = true`，未做体积优先；`.pdata`（unwind 表）达 1.12 MiB；
+- workspace `tokio` 开 `full`，引入 `signal` / `process` / `fs` 等未用模块；
+- NSIS 使用默认 LZMA 字典，对 40 MiB 级单文件压缩率未达最优；
+- `gpui` / `gpui_component` / `gpui_base` 合计约 10.7 MiB、图片/SVG 解码链约 3.1 MiB 属框架传递依赖，不改上游不宜裁剪。
+
+### 24.2 处理明细
+
+| 项 | 文件 | 改动 |
+|----|------|------|
+| 体积优先 profile | `Cargo.toml` `[profile.release]` | `opt-level = "z"`、`panic = "abort"`（代码无 `catch_unwind` / `set_hook`）、`strip = "symbols"`、`incremental = false`，保留 `lto = true` / `codegen-units = 1` |
+| 收窄 tokio feature | `Cargo.toml` `[workspace.dependencies]` | `full` → `rt-multi-thread, macros, net, io-util, time, sync`（覆盖源码实际使用的全部模块） |
+| 提高安装器压缩率 | `scripts/packaging/windows-gpui.nsi` | 增加 `SetCompressorDictSize 64`（64 MiB 字典），保持 `/S /UPDATE /ARGS` 静默契约不变 |
+| 顺带修复既有 clippy 报错 | `app/src/views/ip_pool.rs` | 合并 `if d.ips.is_empty()` 两个相同分支，使 `cargo clippy --workspace --all-targets -- -D warnings` 恢复通过 |
+
+### 24.3 验证
+
+| 验证项 | 结果 |
+|--------|------|
+| `cargo test --workspace --lib` / `cargo test -p watt-toolkit-gpui` / `cargo clippy --workspace --all-targets -- -D warnings` | 全过（lib 40 单测 + pages 5 + shell 2；仅原有 5 处 unused dependency 提示） |
+| PE 校验 | `subsystem=2`（GUI）、`requireAdministrator` 清单保留、`.text` 12.29 MiB / `.rdata` 3.96 MiB / `.pdata` 0.34 MiB |
+| 真机静默更新（`/S /UPDATE /ARGS --test`） | 安装 exit 0，真实安装目录 `watt-toolkit-app.exe` 替换为 17,731,072 B 且 SHA-256 与源 exe 一致；无 `.old` 残留；卸载键还原正常 |
+| 真机启动与内存（asInvoker 同权限，各 2 次采样） | 优化后窗口可见 164–195 ms、Working Set 59.2–59.4 MB、Private 60.5–60.7 MB；无 conhost 新增（优化前 93–149 ms、79.5–80.6 MB / 67.7–67.8 MB，另含 1 个 conhost） |
+
+### 24.4 收益对比
+
+| 指标 | 优化前（M6） | 优化后（§24） | 变化 |
+|------|--------------|---------------|------|
+| 主程序体积 | 44,660,224 B（42.58 MiB） | 17,731,072 B（16.91 MiB） | **-60.3%**（较 Tauri 25.5 MiB 亦 -33.7%） |
+| NSIS 安装包体积 | 11,455,847 B（10.92 MiB） | 6,068,810 B（5.79 MiB） | **-47.0%**（较 Tauri 7.47 MiB 亦 -22.5%） |
+| `.text` / `.rdata` / `.pdata` | 32.59 / 8.54 / 1.12 MiB | 12.29 / 3.96 / 0.34 MiB | -62.3% / -53.6% / -69.6% |
+| 常驻 Working Set | 约 80 MB | 约 59 MB | 约 -26% |
+| 冷启动窗口可见 | 93–149 ms | 164–195 ms | +约 70 ms（仍 < 200 ms，且无 conhost 黑窗） |
+
+### 24.5 引用更新清单
+
+| 文件 | 更新内容 |
+|------|----------|
+| `Cargo.toml` | release profile 体积优先 + tokio feature 收窄 |
+| `scripts/packaging/windows-gpui.nsi` | `SetCompressorDictSize 64` |
+| `app/src/views/ip_pool.rs` | 合并重复分支，修复 clippy `if_same_then_else` |
+| `README.md` | 平台与性能段更新为 16.91 MiB / 5.79 MiB 与 59 MB / 61 MB，并指向 §24 |
+
