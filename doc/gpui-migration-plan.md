@@ -792,3 +792,38 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 1. **打包与发布产物**：GPUI 二进制 Windows NSIS 安装器（支持 `/S /UPDATE /R /ARGS` 重启语义）、macOS `.app` + `.tar.gz` 更新包；发布脚本生成 `latest.json` 并调用 minisign 签名；清理 `tauri.conf.json` 中旧 updater 配置。
 2. **升级链路实测**：Tauri 0.6.0 安装版 → GPUI 版真实静默升级，验证证书/设置/IP 池缓存/勾选加速项保留；完成后进入 M6。
 3. 可选项（人工验收）：macOS Gatekeeper 提示区与脚本复制、真实下载/安装重启链路需在 mac 真机与真实发布产物上验证；中文 IME 组字、托盘点击仍属既有待人工确认项；macOS 单实例/关闭隐藏仍为占位（D2：Windows 全量验收）。
+
+---
+
+## 二十一、M5 执行记录（三）：打包发布与 Tauri 0.6.0 → GPUI 升级（2026-12-30，`feat/gpui` 分支）
+
+> 完成 M5 最后两项：GPUI 原生打包/发布流水线（Windows NSIS + macOS `.app.tar.gz` + `latest.json` minisign 签名）与 Windows 真机 Tauri 0.6.0 → GPUI 静默升级演练。版本由 `0.6.0` 升至 `1.0.0-gpui.1`（语义化大于存量 0.6.0，触发 Tauri 0.6.0 检查更新）。
+
+### 21.1 产出
+
+| 文件 | 职责 |
+|------|------|
+| `app/build.rs`、`app/Cargo.toml` | 新增 `embed-resource = "3"` 构建依赖，嵌入 `src-tauri/icons/icon.ico` 与 `VERSIONINFO`（ProductName/FileVersion/OriginalFilename=`Watt Toolkit.exe`）。**不嵌入 manifest**：gpui 0.3 默认 `windows-manifest` feature 已嵌入 RT_MANIFEST(ID 1, asInvoker)，重复会触发 MSVC `CVT1100` |
+| `scripts/packaging/app.manifest`、`scripts/packaging/patch-manifest.py` | 打包阶段用 Win32 `UpdateResourceW` 替换 RT_MANIFEST：合并 gpui 的 DPI awareness / SegmentHeap / Common-Controls 与 `requireAdministrator`（Hosts 模式写系统 hosts 必需）。注意 `.nsi` 需 UTF-8 BOM 才能被 `makensis` 以 Unicode 读取 |
+| `scripts/packaging/windows-gpui.nsi` | GPUI Windows NSIS 安装器，**逐项对齐 Tauri 0.6.0 实际安装契约**：`$LOCALAPPDATA\Watt Toolkit`、`watt-toolkit-app.exe`、`uninstall.exe`、`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Watt Toolkit`（Publisher=`steampp`、MainBinaryName、InstallLocation 带引号、DisplayIcon 等）；支持 `/S /UPDATE /R /ARGS` 静默更新，先 `Rename` 正在运行的旧 exe 再落新 exe 并删除 `.old`；`/R` 用 `ExecShell` 重启以触发清单提权；保留 `%APPDATA%\net.steampp.watttoolkit` |
+| `scripts/packaging/macos-gpui.sh` | 组装 `Watt Toolkit.app`（Info.plist `net.steampp.watttoolkit`、icns、PkgInfo），可选 `codesign --options runtime`，输出顶层为 `.app` 的 `Watt.Toolkit_<ver>_<arch>_app.tar.gz`，与 `macos_impl::find_app_bundle` 及 Tauri 0.6.0 updater 契约一致 |
+| `scripts/packaging/release-manifest.mjs` | 读取 `TAURI_SIGNING_PRIVATE_KEY`（与 `UPDATE_PUBKEY` 同一密钥对），逐产物调用 `minisign -Sm` 生成 `trusted comment: timestamp:...\tfile:...\tversion:...`，输出 `latest.json`；每个平台同时写 `{target}` 与 `{target}-{bundle}` 双键，兼容 Tauri 0.6.0 与 GPUI 优先匹配 |
+| `.github/workflows/release.yml` | 重写为 GPUI 发布流水线：版本一致性门禁 → Windows x86_64/arm64（cargo build → patch-manifest → makensis → gh release upload）→ macOS x86_64/arm64（cargo build → macos-gpui.sh → upload）→ `publish-manifest`（apt minisign → 下载四产物 → 签名生成 `latest.json` → upload）。D2：不做 Linux；回退仍可下载历史 v0.6.0 Tauri 包 |
+| `Cargo.toml`、`ui/package.json`、`src-tauri/tauri.conf.json` | 版本统一 `1.0.0-gpui.1`；移除 `plugins.updater` 与 `createUpdaterArtifacts`（旧 Tauri 壳已不依赖 `tauri-plugin-updater`，发布签名改由 GPUI 流水线统一产出） |
+
+### 21.2 验证
+
+| 检查 | 结果 |
+|------|------|
+| `cargo build -p watt-toolkit-gpui --release` | 通过；内嵌 RT_MANIFEST 校验含 `requireAdministrator` 与 `PerMonitorV2`；NSIS 安装器 11,557,928 字节 |
+| `release-manifest.mjs` 端到端 | 用一次性测试密钥对签名，产出 `latest.json` 双平台键 + 带 `version:` 的 trusted comment；`watt_service::update::verify_package_signature` 验签通过（篡改/版本错配拒绝已有单测覆盖） |
+| **真机演练 A：Tauri 0.6.0 → GPUI 静默安装替换** | 安装官方 `v0.6.0` NSIS（`$LOCALAPPDATA\Watt Toolkit\watt-toolkit-app.exe` 26,755,584 B，DisplayVersion=0.6.0）→ 以 `install::windows_impl::nsis_parameters` 完全相同的 `/S /UPDATE /R /ARGS` 执行 GPUI 安装器 → 主 exe 替换为 44,941,312 B（FileVersion `1.0.0-gpui.1`）、DisplayVersion 更新且**无重复卸载键**、桌面快捷方式指向新 exe、GPUI 进程成功启动 |
+| **真机演练 B：GPUI 自研 updater 端到端** | 本地临时 HTTP 源提供 `latest.json`（`1.0.0-gpui.2`，测试私钥签名）+ 11,557,928 B 安装包；临时以测试公钥运行 `AppServices::update_check/update_install` → 发现新版本 → 流式下载 → minisign 验签通过 → 停引擎 → 拉起安装器并返回 `ExitForInstaller` → 安装器 `/S /UPDATE /R /ARGS` 替换成功；演练后已还原 `UPDATE_PUBKEY` 为官方公钥 |
+| 数据保留核对 | 升级前备份 6 个核心文件；两轮升级后 `Settings/ProxySettings.json`、`Accelerate/accelerate_projects.json`（83,745 B）、`Certificates/ca.cert.pem`、`Certificates/ca.key.pem` 哈希完全一致；`Settings/CommunityHosts.json` 仅 `lastFetchMs` 刷新；`Settings/IpPool.json` 77 个域名条目零增删（仅缓存刷新时间戳/IP 与 JSON 键序变化）；`ProxyEnable=0`、hosts 无 `Steam++`、无残留进程 |
+| 全量门禁 | `cargo test --workspace --lib`、`cargo clippy --workspace --all-targets -- -D warnings` 通过（仅仓库原有 unused dependency 提示） |
+
+### 21.3 偏差与后续
+
+1. **manifest 处理**：gpui 0.3 默认启用 `windows-manifest`，Cargo 无法关闭传递依赖的 default feature，故改为打包阶段 `UpdateResourceW` 替换；`cargo run` 直接调试的 exe 仍为 `asInvoker`（需在提权终端启动，与既有 M2–M4 真机验证方式一致），发布产物均已提升为 `requireAdministrator`。
+2. **公钥与演练**：仓库不含官方 minisign 私钥，真机演练使用一次性测试密钥对（仅编译临时测试程序，演练后 `verify.rs` 已还原官方公钥）；正式发布时 CI 使用 `TAURI_SIGNING_PRIVATE_KEY` 签名，与存量 Tauri 0.6.0 内置公钥一致。
+3. **M6 待做**：`feat/gpui` 合入并发布后删除 `ui/` 与 `src-tauri/` 残留 UI 配置（D5），同步调整 `version-check` 门禁；macOS 侧实际构建/签名/Gatekeeper/单实例/关闭隐藏仍需 mac 真机验收（D2：Windows 全量验收）；中文 IME 组字与托盘点击属人工验收项。

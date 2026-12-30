@@ -1,7 +1,12 @@
 name: Release
 
-# 推送形如 v* 的 tag（例如 v1.6.9）时，自动为 Windows / macOS / Linux 构建并发布到 Releases。
+# 推送形如 v* 的 tag（例如 v1.0.0-gpui.1）时，构建 GPUI 原生版并发布到 Releases：
+# - Windows：NSIS 安装器（x86_64 / aarch64），沿用 Tauri `/S /UPDATE /R /ARGS` 静默契约
+# - macOS：`.app.tar.gz` 更新包（x86_64 / aarch64），兼容 Tauri/GPUI updater
+# - latest.json + minisign 签名：与存量 Tauri 0.6.0 使用同一私钥，保证静默升级链路不断
 # 也可在 GitHub 网页上手动触发（workflow_dispatch）。
+# D2：不做 Linux。回退版本可直接下载历史 v0.6.0 的 Tauri 安装包。
+
 on:
   push:
     tags:
@@ -11,17 +16,23 @@ on:
 permissions:
   contents: write
 
+env:
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
 jobs:
   # 版本号一致性门禁：workspace / tauri.conf.json / ui/package.json / tag 四者必须相同。
-  # 不一致会导致客户端反复提示同一个更新，或永远检测不到更新。
   version-check:
     name: Version check
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: 校验四处版本号一致
+        id: read
         run: |
           WS=$(grep -m1 '^version = ' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
           TC=$(grep -m1 '"version"' src-tauri/tauri.conf.json | sed 's/.*"\([0-9][^"]*\)".*/\1/')
@@ -31,42 +42,134 @@ jobs:
             echo "::error::三处版本号不一致：workspace=$WS tauri=$TC package=$PKG"
             exit 1
           fi
-          # 仅 tag 触发时要求与 tag 一致；workflow_dispatch 手动触发用分支名，不做此校验
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             TAG="${GITHUB_REF_NAME#v}"
             if [ "$WS" != "$TAG" ]; then
               echo "::error::tag 与版本号不一致：workspace=$WS tag=$TAG"
               exit 1
             fi
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v$WS" >> "$GITHUB_OUTPUT"
           fi
+          echo "version=$WS" >> "$GITHUB_OUTPUT"
 
-  build:
-    name: Build (${{ matrix.platform }})
+  # 确保 Release 已存在（tag 推送由 release 流程自动创建，手动触发时兜底创建）
+  ensure-release:
+    name: Ensure release
     needs: version-check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure GitHub Release exists
+        env:
+          TAG: ${{ needs.version-check.outputs.tag }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "Watt Toolkit $TAG" --generate-notes
+
+  build-windows:
+    name: Build GPUI (Windows ${{ matrix.arch }})
+    needs: [version-check, ensure-release]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: 'windows-latest'
-            # Windows 分架构构建：在一个 runner 上顺序产出 x86_64 与 arm64 两个独立 exe
-            args: ''
-          - platform: 'macos-latest'
-            # macOS 分架构构建：在一个 runner 上顺序产出 x86_64 与 aarch64 两个独立 dmg
-            args: ''
-          - platform: 'ubuntu-22.04'
-            # 跳过 rpm（CI 镜像缺 rpmbuild），保留 deb 与 AppImage
-            args: '--bundles deb,appimage'
-    runs-on: ${{ matrix.platform }}
+          - arch: x86_64
+            rust_target: x86_64-pc-windows-msvc
+            setup_suffix: x64
+          - arch: aarch64
+            rust_target: aarch64-pc-windows-msvc
+            setup_suffix: arm64
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version-check.outputs.version }}
+      TAG: ${{ needs.version-check.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      # macOS 签名证书可用性检测：仅当 APPLE_CERTIFICATE 能解码为有效 PKCS#12（且密码匹配）
-      # 时才启用代码签名/公证；缺失或格式错误时降级为未签名构建（对应应用内 Gatekeeper 指引），
-      # 避免「Secret 非空但内容无效」导致 security import 失败、整个 macOS 构建中断。
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.0
+          targets: ${{ matrix.rust_target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './ -> target'
+
+      - name: Ensure NSIS (makensis)
+        shell: pwsh
+        run: |
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
+          if ($makensis) {
+            $path = $makensis.Source
+          } elseif (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+            $path = "C:\Program Files (x86)\NSIS\makensis.exe"
+          } else {
+            choco install nsis -y --no-progress
+            $path = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+          "MAKENSIS=$path" >> $env:GITHUB_ENV
+          & $path /VERSION
+
+      - name: Build GPUI binary
+        shell: pwsh
+        run: |
+          cargo build -p watt-toolkit-gpui --release --target ${{ matrix.rust_target }}
+
+      - name: Patch Windows manifest (requireAdministrator)
+        shell: pwsh
+        run: |
+          python scripts/packaging/patch-manifest.py "target/${{ matrix.rust_target }}/release/watt-toolkit-gpui.exe"
+
+      - name: Build NSIS installer
+        shell: pwsh
+        run: |
+          $bin = Join-Path (Get-Location) "target\${{ matrix.rust_target }}\release\watt-toolkit-gpui.exe"
+          $icon = Join-Path (Get-Location) "src-tauri\icons\icon.ico"
+          $setup = "Watt.Toolkit_${env:VERSION}_${{ matrix.setup_suffix }}-setup.exe"
+          & $env:MAKENSIS `
+            "/DVERSION=$env:VERSION" `
+            "/DBIN=$bin" `
+            "/DICON=$icon" `
+            "/DOUTFILE=$setup" `
+            "scripts\packaging\windows-gpui.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "makensis 失败" }
+          Get-Item $setup | Select-Object Name, Length
+
+      - name: Upload installer to Release
+        shell: pwsh
+        run: |
+          $setup = "Watt.Toolkit_${env:VERSION}_${{ matrix.setup_suffix }}-setup.exe"
+          gh release upload "$env:TAG" "$setup" --clobber
+
+  build-macos:
+    name: Build GPUI (macOS ${{ matrix.arch }})
+    needs: [version-check, ensure-release]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            rust_target: x86_64-apple-darwin
+            setup_suffix: x64
+          - arch: aarch64
+            rust_target: aarch64-apple-darwin
+            setup_suffix: aarch64
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version-check.outputs.version }}
+      TAG: ${{ needs.version-check.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # 与历史 Tauri 发布一致：证书无效或未配置时降级为未签名构建，
+      # 仅在证书有效时导出 Apple 变量（空字符串仍会触发 security import 失败）。
       - name: 检测 macOS 签名证书是否可用
         id: signing
-        if: matrix.platform == 'macos-latest'
         env:
           CERT: ${{ secrets.APPLE_CERTIFICATE }}
           CERT_PW: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -78,17 +181,15 @@ jobs:
         run: |
           enabled=false
           if [ -z "$CERT" ]; then
-            echo "::warning::未配置 APPLE_CERTIFICATE，macOS 以未签名方式构建（首次打开需右键→打开，或按应用内 Gatekeeper 指引）。"
+            echo "::warning::未配置 APPLE_CERTIFICATE，macOS 以未签名方式构建（应用内提供 Gatekeeper 指引）。"
           elif printf '%s' "$CERT" | base64 -D > /tmp/watt-cert.p12 2>/dev/null \
                && openssl pkcs12 -in /tmp/watt-cert.p12 -passin "pass:$CERT_PW" -noout 2>/dev/null; then
             enabled=true
-            echo "检测到有效的 Apple 签名证书，启用代码签名与公证。"
+            echo "检测到有效的 Apple 签名证书，启用代码签名。"
           else
-            echo "::warning::APPLE_CERTIFICATE 无法解码为有效 PKCS#12（或密码不匹配），macOS 改用未签名构建。请检查仓库 Secrets。"
+            echo "::warning::APPLE_CERTIFICATE 无法解码为有效 PKCS#12，macOS 改用未签名构建。"
           fi
           rm -f /tmp/watt-cert.p12
-          # 关键：tauri-bundler 用 var_os 判断，空字符串仍会触发 security import 而失败。
-          # 因此仅在证书有效时经 GITHUB_ENV 导出 Apple 变量；无效时保持「未设置」才会真正跳过签名。
           if [ "$enabled" = true ]; then
             {
               echo "APPLE_CERTIFICATE<<WATT_EOF"; printf '%s\n' "$CERT"; echo "WATT_EOF"
@@ -102,182 +203,64 @@ jobs:
           fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
 
-      - name: Install Linux build dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          # 与本地工具链一致：ui/pnpm-workspace.yaml 仅含 allowBuilds 配置（无 packages 字段），
-          # pnpm 9 会报 "packages field missing or empty"，pnpm 10+ 支持 config-only workspace 文件
-          version: 11
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: 'pnpm'
-          cache-dependency-path: ui/pnpm-lock.yaml
-
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          # pin 到与本地/CI 一致的固定版本，保证发版构建可复现
           toolchain: 1.96.0
-          # 分架构构建需要安装对应的交叉编译 target：
-          #  - macOS：x86_64 / aarch64
-          #  - Windows：额外安装 arm64（x86_64 为默认 target，无需单独列出）
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.platform == 'windows-latest' && 'aarch64-pc-windows-msvc' || '' }}
+          targets: ${{ matrix.rust_target }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: './ -> target'
 
-      - name: Install frontend dependencies
-        run: pnpm install --dir ui --frozen-lockfile
+      - name: Build GPUI binary
+        run: cargo build -p watt-toolkit-gpui --release --target ${{ matrix.rust_target }}
 
-      - name: Build frontend
-        run: pnpm --dir ui build
-
-      - name: Build and publish (Tauri) - Linux
-        if: matrix.platform == 'ubuntu-22.04'
-        uses: tauri-apps/tauri-action@v0
+      - name: Package .app.tar.gz
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 更新包 minisign 签名（缺失则不会产出 *.sig 与 latest.json，客户端无法更新）
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: 'src-tauri'
-          tagName: '${{ github.ref_name }}'
-          releaseName: 'Watt Toolkit ${{ github.ref_name }}'
-          releaseBody: |
-            ## Watt Toolkit ${{ github.ref_name }}
+          APP_BIN: target/${{ matrix.rust_target }}/release/watt-toolkit-gpui
+          ARCH: ${{ matrix.setup_suffix }}
+          OUT_DIR: dist
+        run: bash scripts/packaging/macos-gpui.sh
 
-            自动构建的跨平台桌面客户端：
+      - name: Upload update package to Release
+        run: |
+          gh release upload "$TAG" \
+            "dist/Watt.Toolkit_${VERSION}_${ARCH}_app.tar.gz" --clobber
 
-            - **Windows**：`*.exe` 安装包（NSIS）× 2（分别提供 x86_64 与 arm64 两个独立安装包）
-            - **macOS**：`*.dmg` × 2（分别提供 Intel / x86_64 与 Apple Silicon / aarch64 两个独立安装包）
-            - **Linux**：`*.deb` 与 `*.AppImage`
+  # 全部平台产物就绪后，统一用 Tauri 同款 minisign 私钥签名并生成 latest.json。
+  # 这样存量 Tauri 0.6.0 客户端与 GPUI 新客户端都能验签并静默升级。
+  publish-manifest:
+    name: Publish latest.json (minisign)
+    needs: [version-check, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version-check.outputs.version }}
+      TAG: ${{ needs.version-check.outputs.tag }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
 
-            > 注：macOS 未签名版本首次打开时，请在「访达」中右键点击应用 → 打开，以绕过 Gatekeeper 拦截。
-          releaseDraft: false
-          prerelease: false
-          args: '${{ matrix.args }} --config ${{ github.workspace }}/src-tauri/tauri.conf.ci.json'
+      - name: Install minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
 
-      - name: Build and publish (Tauri) - Windows x86_64
-        if: matrix.platform == 'windows-latest'
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 更新包 minisign 签名（缺失则不会产出 *.sig 与 latest.json，客户端无法更新）
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: 'src-tauri'
-          tagName: '${{ github.ref_name }}'
-          releaseName: 'Watt Toolkit ${{ github.ref_name }}'
-          releaseBody: |
-            ## Watt Toolkit ${{ github.ref_name }}
+      - name: Download release artifacts
+        run: gh release download "$TAG" --pattern 'Watt.Toolkit_*' --dir dist
 
-            自动构建的跨平台桌面客户端：
+      - name: Sign artifacts and generate latest.json
+        run: |
+          node scripts/packaging/release-manifest.mjs \
+            --version "$VERSION" \
+            --url-prefix "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
+            --notes "Watt Toolkit ${TAG}（GPUI 原生版）" \
+            --out-dir dist \
+            --artifact "windows-x86_64=dist/Watt.Toolkit_${VERSION}_x64-setup.exe" \
+            --artifact "windows-aarch64=dist/Watt.Toolkit_${VERSION}_arm64-setup.exe" \
+            --artifact "darwin-x86_64=dist/Watt.Toolkit_${VERSION}_x64_app.tar.gz" \
+            --artifact "darwin-aarch64=dist/Watt.Toolkit_${VERSION}_aarch64_app.tar.gz"
+          cat dist/latest.json
 
-            - **Windows**：`*.exe` 安装包（NSIS）× 2（分别提供 x86_64 与 arm64 两个独立安装包）
-            - **macOS**：`*.dmg` × 2（分别提供 Intel / x86_64 与 Apple Silicon / aarch64 两个独立安装包）
-            - **Linux**：`*.deb` 与 `*.AppImage`
-
-            > 注：macOS 未签名版本首次打开时，请在「访达」中右键点击应用 → 打开，以绕过 Gatekeeper 拦截。
-          releaseDraft: false
-          prerelease: false
-          args: '--bundles nsis --config ${{ github.workspace }}/src-tauri/tauri.conf.ci.json'
-
-      - name: Build and publish (Tauri) - Windows arm64
-        if: matrix.platform == 'windows-latest'
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 更新包 minisign 签名（缺失则不会产出 *.sig 与 latest.json，客户端无法更新）
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: 'src-tauri'
-          tagName: '${{ github.ref_name }}'
-          releaseName: 'Watt Toolkit ${{ github.ref_name }}'
-          releaseBody: |
-            ## Watt Toolkit ${{ github.ref_name }}
-
-            自动构建的跨平台桌面客户端：
-
-            - **Windows**：`*.exe` 安装包（NSIS）× 2（分别提供 x86_64 与 arm64 两个独立安装包）
-            - **macOS**：`*.dmg` × 2（分别提供 Intel / x86_64 与 Apple Silicon / aarch64 两个独立安装包）
-            - **Linux**：`*.deb` 与 `*.AppImage`
-
-            > 注：macOS 未签名版本首次打开时，请在「访达」中右键点击应用 → 打开，以绕过 Gatekeeper 拦截。
-          releaseDraft: false
-          prerelease: false
-          args: '--bundles nsis --target aarch64-pc-windows-msvc --config ${{ github.workspace }}/src-tauri/tauri.conf.ci.json'
-
-      - name: Build and publish (Tauri) - macOS x86_64 (Intel)
-        if: matrix.platform == 'macos-latest'
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # macOS 代码签名/公证变量由上方 signing 检测步骤在证书有效时经 GITHUB_ENV 注入；
-          # 证书无效时这些变量保持「未设置」，tauri-bundler 才会真正跳过签名
-          # （若设为空字符串，var_os 仍返回 Some，会触发 security import 空证书而失败）。
-        with:
-          projectPath: 'src-tauri'
-          tagName: '${{ github.ref_name }}'
-          releaseName: 'Watt Toolkit ${{ github.ref_name }}'
-          releaseBody: |
-            ## Watt Toolkit ${{ github.ref_name }}
-
-            自动构建的跨平台桌面客户端：
-
-            - **Windows**：`*.exe` 安装包（NSIS）× 2（分别提供 x86_64 与 arm64 两个独立安装包）
-            - **macOS**：`*.dmg` × 2（分别提供 Intel / x86_64 与 Apple Silicon / aarch64 两个独立安装包）
-            - **Linux**：`*.deb` 与 `*.AppImage`
-
-            > 注：macOS 未签名版本首次打开时，请在「访达」中右键点击应用 → 打开，以绕过 Gatekeeper 拦截。
-          releaseDraft: false
-          prerelease: false
-          args: '--bundles dmg --target x86_64-apple-darwin --config ${{ github.workspace }}/src-tauri/tauri.conf.ci.json'
-
-      - name: Build and publish (Tauri) - macOS aarch64 (Apple Silicon)
-        if: matrix.platform == 'macos-latest'
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # macOS 代码签名/公证变量由上方 signing 检测步骤在证书有效时经 GITHUB_ENV 注入；
-          # 证书无效时这些变量保持「未设置」，tauri-bundler 才会真正跳过签名
-          # （若设为空字符串，var_os 仍返回 Some，会触发 security import 空证书而失败）。
-        with:
-          projectPath: 'src-tauri'
-          tagName: '${{ github.ref_name }}'
-          releaseName: 'Watt Toolkit ${{ github.ref_name }}'
-          releaseBody: |
-            ## Watt Toolkit ${{ github.ref_name }}
-
-            自动构建的跨平台桌面客户端：
-
-            - **Windows**：`*.exe` 安装包（NSIS）× 2（分别提供 x86_64 与 arm64 两个独立安装包）
-            - **macOS**：`*.dmg` × 2（分别提供 Intel / x86_64 与 Apple Silicon / aarch64 两个独立安装包）
-            - **Linux**：`*.deb` 与 `*.AppImage`
-
-            > 注：macOS 未签名版本首次打开时，请在「访达」中右键点击应用 → 打开，以绕过 Gatekeeper 拦截。
-          releaseDraft: false
-          prerelease: false
-          args: '--bundles dmg --target aarch64-apple-darwin --config ${{ github.workspace }}/src-tauri/tauri.conf.ci.json'
+      - name: Upload latest.json
+        run: gh release upload "$TAG" dist/latest.json --clobber

@@ -1,10 +1,14 @@
 [package]
 name = "watt-toolkit-gpui"
 version.workspace = true
-description = "Watt Toolkit（GPUI 原生壳，M3 UI 基座）"
+description = "Watt Toolkit（GPUI 原生桌面客户端）"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
+
+[build-dependencies]
+# Windows 资源嵌入：requireAdministrator 清单 + 应用图标 + 版本信息（与 Tauri 版一致）
+embed-resource = "3"
 
 [[bin]]
 name = "watt-toolkit-gpui"
