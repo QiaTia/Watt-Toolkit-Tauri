@@ -25,7 +25,8 @@
     "minimize": "最小化",
     "maximize": "最大化",
     "restore": "還原",
-    "closeToTray": "隱藏到系統匣"
+    "closeToTray": "隱藏到系統匣",
+    "copy": "複製"
   },
   "home": {
     "runningHint": "流量正透過本機代理轉發",

@@ -10,7 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use watt_service::app_info::AppInfo;
 
-use super::{card, kv_list, kv_row, mono_path};
+use super::{card, copy_path_button, kv_list, kv_row, mono_path};
 use crate::update::{UpdateStatus, UpdateStore};
 
 /// 手动下载兜底地址（更新检查全部失败时的出口，与 Vue `RELEASE_PAGE_URL` 一致）
@@ -234,7 +234,13 @@ impl Render for AboutPage {
                                         ))
                                         .child(kv_row(
                                             crate::i18n::t("about.dataDir"),
-                                            mono_path(&info.data_dir, cx),
+                                            v_flex()
+                                                .gap_1()
+                                                .child(mono_path(&info.data_dir, cx))
+                                                .child(copy_path_button(
+                                                    "about-copy-data-dir",
+                                                    &info.data_dir,
+                                                )),
                                             cx,
                                         )),
                                 ),

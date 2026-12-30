@@ -1,7 +1,9 @@
 //! 更新包平台安装。
 //!
-//! - Windows：NSIS `.exe`（静默 `/S /UPDATE /R /ARGS ...`）或 MSI（`msiexec /quiet`）；
-//!   安装器启动后由宿主立即退出（`UpdateAction::ExitForInstaller`），由安装器接管替换并重启。
+//! - Windows：NSIS `.exe`（静默 `/S /UPDATE /ARGS ...`）或 MSI（`msiexec /quiet`）；
+//!   安装器启动后由宿主立即退出（`UpdateAction::ExitForInstaller`），由安装器接管替换。
+//!   静默升级完成后不自动拉起主程序：主程序清单为 `requireAdministrator`，由 user 级
+//!   安装器拉起会弹 UAC 并留下提权进程；用户从快捷方式主动启动时再按需提权。
 //! - macOS：`.app.tar.gz` 解压后替换当前 `.app`（无权限时走 AppleScript 管理员授权），
 //!   返回 `UpdateAction::Relaunch` 由宿主重启。
 //! - 其他平台（D2 不做 Linux）：返回不支持错误。
@@ -91,13 +93,13 @@ mod windows_impl {
         }
     }
 
-    /// 与 Tauri updater（`installMode: quiet`）一致的 NSIS 参数：
-    /// `/S` 静默、`/UPDATE` 更新安装、`/R` 安装后重启、`/ARGS <当前参数>` 透传启动参数。
+    /// 与 Tauri updater（`installMode: quiet`）兼容的 NSIS 参数：
+    /// `/S` 静默、`/UPDATE` 更新安装、`/ARGS <当前参数>` 透传启动参数。
+    /// 不再传 `/R`：避免 user 级安装器启动 `requireAdministrator` 主程序弹 UAC。
     fn nsis_parameters(current_args: &[OsString]) -> String {
         let mut parts: Vec<String> = vec![
             "/S".to_string(),
             "/UPDATE".to_string(),
-            "/R".to_string(),
             "/ARGS".to_string(),
         ];
         parts.extend(current_args.iter().map(|a| escape_nsis_arg(a)));
@@ -221,7 +223,11 @@ mod windows_impl {
                 OsString::from("/slash"),
                 OsString::from("C:\\Program Files\\x"),
             ]);
-            assert!(params.starts_with("/S /UPDATE /R /ARGS "), "参数: {params}");
+            assert!(params.starts_with("/S /UPDATE /ARGS "), "参数: {params}");
+            assert!(
+                !params.split_whitespace().any(|p| p == "/R"),
+                "不应由安装器自动重启: {params}"
+            );
             assert!(params.contains(" --flag "), "普通参数不加引号: {params}");
             assert!(
                 params.contains("\"/slash\""),
@@ -231,7 +237,7 @@ mod windows_impl {
                 params.contains("\"C:\\Program Files\\x\""),
                 "含空格的参数应加引号: {params}"
             );
-            assert_eq!(nsis_parameters(&[]), "/S /UPDATE /R /ARGS");
+            assert_eq!(nsis_parameters(&[]), "/S /UPDATE /ARGS");
         }
 
         #[test]

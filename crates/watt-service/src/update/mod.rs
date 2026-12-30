@@ -510,7 +510,7 @@ impl AppServices {
         let bytes = download_and_verify(self, &update).await?;
 
         // 2) 下载完成且验签通过后、安装前才停引擎：hosts / 系统代理 / 终端代理必须全部还原，
-        //    否则安装器接管退出后重启会留下「域名指向 127.0.0.1 但无人监听 443」的黑洞。
+        //    否则安装器接管替换后会留下「域名指向 127.0.0.1 但无人监听 443」的黑洞。
         self.shutdown_engine().await;
 
         self.events.notify_update_progress(UpdateProgress {

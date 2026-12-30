@@ -63,7 +63,7 @@ const MODES: [ProxyMode; 4] = [
 /// 二级代理协议下拉项（顺序与 Vue `proxyTypeOptions` 一致）
 const PROXY_TYPES: [&str; 3] = ["HTTP", "SOCKS4", "SOCKS5"];
 
-/// antd md=12（50% 列宽）在 960 窗口、内容区 656px 下的等效宽度
+/// antd md=12（50% 列宽）在 1080 窗口、内容区 776px 下的等效宽度（920 最小窗口下 616px）
 const COL2: Pixels = px(310.);
 /// antd md=8（33% 列宽）的等效宽度
 const COL3: Pixels = px(200.);

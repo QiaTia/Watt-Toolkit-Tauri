@@ -25,7 +25,8 @@
     "minimize": "最小化",
     "maximize": "最大化",
     "restore": "还原",
-    "closeToTray": "隐藏到托盘"
+    "closeToTray": "隐藏到托盘",
+    "copy": "复制"
   },
   "home": {
     "runningHint": "流量正通过本地代理转发",

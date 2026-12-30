@@ -25,7 +25,8 @@
     "minimize": "最小化",
     "maximize": "最大化",
     "restore": "元に戻す",
-    "closeToTray": "トレイに隠す"
+    "closeToTray": "トレイに隠す",
+    "copy": "コピー"
   },
   "home": {
     "runningHint": "トラフィックはローカルプロキシ経由で転送されています",

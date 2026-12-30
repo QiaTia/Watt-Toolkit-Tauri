@@ -20,12 +20,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, relative, App, ClickEvent, Div, FontWeight, Hsla, SharedString, Window,
+    div, px, relative, App, ClickEvent, ClipboardItem, Div, FontWeight, Hsla, SharedString, Window,
 };
 use watt_service::engine::EngineStateDto;
 
@@ -109,9 +107,57 @@ pub(crate) fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// 等宽路径文本：在 `\` 后插入零宽断行点，避免整段无空格路径回退到盘符后断行。
+/// 按 `\` 把路径拆成可换行片段（每个片段以 `\` 结尾，拼接后等于原始路径）。
+pub(crate) fn path_segments(path: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    for (idx, ch) in path.char_indices() {
+        if ch == '\\' {
+            segments.push(&path[start..idx + 1]);
+            start = idx + 1;
+        }
+    }
+    if start < path.len() {
+        segments.push(&path[start..]);
+    }
+    segments
+}
+
+/// 等宽路径文本：按 `\` 拆成可换行片段，让折行只发生在分隔符之后。
+///
+/// GPUI 的 ICU UAX #14 分段器不会在 `\` 后断行，早期用 `\u{200b}` 强制断行会污染
+/// 复制/辅助功能文本；拆成 flex-wrap 片段后渲染文本与辅助树均为原始路径字符。
 pub(crate) fn mono_path(path: &str, cx: &App) -> Div {
-    mono(path.replace('\\', "\\\u{200b}"), cx).text_xs()
+    let mut el = div()
+        .flex_wrap()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_xs();
+    for segment in path_segments(path) {
+        el = el.child(
+            div()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_xs()
+                .child(segment.to_string()),
+        );
+    }
+    el
+}
+
+/// 把原始路径写入剪贴板（不含任何展示层断行辅助字符）。
+pub(crate) fn write_path_to_clipboard(path: &str, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
+}
+
+/// 复制路径按钮：写入剪贴板的是原始路径（不含任何展示层断行辅助字符）。
+pub(crate) fn copy_path_button(id: &str, path: &str) -> Button {
+    let path = path.to_string();
+    let label = crate::i18n::t("common.copy").to_string();
+    Button::new(id.to_string())
+        .small()
+        .icon(IconName::Copy)
+        .label(label.clone())
+        .accessibility_label(label)
+        .on_click(move |_event, _window, cx| write_path_to_clipboard(&path, cx))
 }
 
 /// 键值信息列表容器（替代组件库 DescriptionList，避免值列在 flex 中折行错位）
@@ -276,5 +322,29 @@ mod tests {
         assert_eq!(s.as_bytes()[8], b':');
         assert_eq!(s.as_bytes()[17], s.as_bytes()[17]);
         assert_eq!(format_time_ms(0).len(), 18);
+    }
+
+    #[test]
+    fn path_segments_reconstruct_original_without_zero_width() {
+        let path = r"C:\Users\Administrator\AppData\Roaming\net.steampp.watttoolkit";
+        let segments = path_segments(path);
+        assert_eq!(segments.concat(), path);
+        assert!(segments.iter().all(|s| !s.contains('\u{200b}')));
+        assert!(segments.iter().take(segments.len() - 1).all(|s| {
+            s.ends_with('\\') && !s[..s.len() - 1].contains('\\')
+        }));
+        assert!(!segments.last().unwrap().contains('\\'));
+        assert_eq!(path_segments("/usr/local/bin"), vec!["/usr/local/bin"]);
+    }
+
+    #[gpui_kit::test]
+    fn copy_path_writes_original_path(cx: &mut gpui_kit::TestAppContext) {
+        let path = r"C:\Users\Administrator\AppData\Roaming\net.steampp.watttoolkit";
+        cx.update(|cx| write_path_to_clipboard(path, cx));
+        let item = cx.read_from_clipboard().expect("剪贴板应写入路径");
+        match item.entries.first() {
+            Some(gpui_kit::ClipboardEntry::String(s)) => assert_eq!(s.text, path),
+            other => panic!("剪贴板内容不是纯文本: {other:?}"),
+        }
     }
 }

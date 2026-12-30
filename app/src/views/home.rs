@@ -16,8 +16,8 @@ use watt_service::cert::CertStatusDto;
 use watt_service::engine::{EngineStateDto, FlowStatsDto};
 
 use super::{
-    card, engine_state_color, engine_state_label_key, format_bytes, hint, icon_card_title,
-    kv_list, kv_row, mono, mono_path, service_call,
+    card, copy_path_button, engine_state_color, engine_state_label_key, format_bytes, hint,
+    icon_card_title, kv_list, kv_row, mono, mono_path, service_call,
 };
 use crate::update::UpdateStore;
 
@@ -386,7 +386,10 @@ impl HomePage {
                         ))
                         .child(kv_row(
                             crate::i18n::t("home.dataDir"),
-                            mono_path(&info.data_dir, cx),
+                            v_flex()
+                                .gap_1()
+                                .child(mono_path(&info.data_dir, cx))
+                                .child(copy_path_button("home-copy-data-dir", &info.data_dir)),
                             cx,
                         )),
                 ),

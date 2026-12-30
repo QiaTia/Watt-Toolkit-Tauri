@@ -28,7 +28,7 @@
 | 黑洞铁律 | hosts 处于劫持态 ⇒ 443 必须监听；反之不可留 hosts 块 | 启动 `cleanup_orphans` + 退出清理两侧兜底 |
 | IPC 语义 | 44 个命令的参数与 DTO 字段 | 服务层解耦后 Tauri 版与 GPUI 版共用同一套 |
 | 更新契约 | `latest.json` + minisign 签名 + `installMode=quiet` | 老版本用户升级链路不断 |
-| 窗口 | 960×640，`resizable=false`，`maximizable=false` | 现有布局按固定尺寸设计 |
+| 窗口 | 默认 1080×720、可缩放（最小 920×640）、自绘顶栏（见 §23 契约更新） | 原 960×640 固定设计，M6 后调整为可缩放以适配高分辨率屏 |
 | 语言 | zh-Hans / zh-Hant / en / ja / fr | 5 份 locale 约 1,878 行 |
 
 ### 1.3 非目标（本期不做）
@@ -156,7 +156,7 @@ views (GPUI Entity) ──► AppState(Arc<AppServices> + Entity 字段)
 | 任务 | 说明 |
 |------|------|
 | `app/src/main.rs` 启动序列 | 日志（`runtime_log` 环形缓冲保留）→ 首启迁移 → CA `load_or_generate` → 装配 `AppServices` → 启动清理 `cleanup_orphans` → 终端代理残留清理 → 托盘 |
-| 窗口生命周期 | 960×640 固定；关闭请求拦截隐藏；托盘左键唤起；退出菜单走完整清理（引擎 shutdown + 终端代理还原） |
+| 窗口生命周期 | 默认 1080×720、可缩放（最小 920×640）、自绘顶栏；关闭请求拦截隐藏；托盘左键唤起；退出菜单走完整清理（引擎 shutdown + 终端代理还原） |
 | 托盘三行为 | 网络加速启停（复用 `tray.rs::toggle_accelerate` 逻辑，下沉到 `watt-service::engine::toggle_from_settings`）、打开主面板、退出 |
 | 单实例 | 命名互斥 + 唤醒已有实例窗口 |
 | 后台任务 | community hosts 30min 检查循环（`tokio` 定时 → GPUI 后台 task）；`runtime_log` 采集层 |
@@ -282,7 +282,7 @@ views (GPUI Entity) ──► AppState(Arc<AppServices> + Entity 字段)
 
 ### 6.3 跨切面
 
-- 5 语言切换（含日期/字节/时间格式）；明暗主题；960×640 下无截断与换行溢出；中文 IME；100%/125%/150% 缩放；关闭→托盘→恢复。
+- 5 语言切换（含日期/字节/时间格式）；明暗主题；默认 1080×720 与最小 920×640 下无截断与换行溢出；中文 IME；100%/125%/150% 缩放；关闭→托盘→恢复。
 - 单实例：运行中再次双击图标 → 唤起原窗口。
 
 ### 6.4 自动化
@@ -875,3 +875,34 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 
 1. **灰度与回滚**：`feat/gpui` 尚未 push / 打 tag / 发布；发布 `v1.0.0-gpui.1` 预发布后观察一版，历史 `v0.6.0` Tauri 安装包仍可直接下载回退；正式发布需 CI 提供官方 `TAURI_SIGNING_PRIVATE_KEY`。
 2. **人工验收**：macOS 真机构建/签名/Gatekeeper/单实例/关闭隐藏（D2：Windows 全量验收）；中文 IME 组字与托盘点击。
+
+## §23 审阅修复与窗口契约同步（56b5957 后）
+
+### 23.1 背景
+
+对 `56b5957`（自绘顶栏 / 可缩放窗口）、`118c507`（Windows GUI 子系统）、`d048dc6`（M6 旧壳清理）做代码审阅，确认三项需处理的问题：
+
+1. 窗口默认尺寸与缩放策略已变更为 1080×720 / 可缩放（最小 920×640、48px 自绘顶栏），但规划文档 §1.2、§3、§6.3 与 `settings.rs` 列宽注释仍写 960×640 固定；
+2. 静默升级时 user 级 NSIS 安装器通过 `/R` 自动拉起 `requireAdministrator` 主程序，必然弹 UAC，与「后台静默」冲突且演练中曾留下提权进程；
+3. `mono_path` 在 `\` 后插 `\u{200b}` 强制断行，污染路径展示/辅助功能树与复制内容（GPUI 的 ICU UAX #14 分段器实测不会在 `\` 后断行）。
+
+### 23.2 处理明细
+
+| 项 | 文件 | 改动 |
+|----|------|------|
+| 静默升级不弹 UAC | `scripts/packaging/windows-gpui.nsi` | 移除 `/R` 重启与 `ExecShell`；兼容忽略历史 `/R`；升级后由用户从快捷方式主动启动并按需提权 |
+| 静默升级不弹 UAC | `crates/watt-service/src/update/install.rs`、`app/src/update.rs`、`crates/watt-service/src/update/mod.rs` | NSIS 参数改为 `/S /UPDATE /ARGS`，同步注释与单测断言 |
+| 路径零宽字符 | `app/src/views/mod.rs` | 新增 `path_segments` 按 `\` 拆分成 flex-wrap 片段（拼接等于原始路径），`mono_path` 彻底移除 `\u{200b}`；新增 `write_path_to_clipboard` / `copy_path_button` 复制原始路径 |
+| 路径复制入口 | `app/src/views/{about,home}.rs`、`app/locales/*.json` | 数据目录行新增「复制」按钮，5 语言 `common.copy` 对齐 |
+| 文档同步 | `doc/gpui-migration-plan.md` §1.2 / §3 / §6.3、`README.md`、`app/src/views/settings.rs` | 窗口契约改为 1080×720 可缩放（最小 920×640）、自绘顶栏；README 补充静默升级不自动拉起与无黑窗说明；注释放宽列宽基准 |
+
+### 23.3 验证
+
+| 验证项 | 结果 |
+|--------|------|
+| `cargo test --workspace --lib` / `cargo test -p watt-toolkit-gpui` / `cargo clippy --workspace --all-targets -- -D warnings` | 全过（gpui lib 40 单测，含路径分段与剪贴板原始路径 2 项新增；仅仓库原有 5 处 unused dependency 提示） |
+| 5 语言 key 一致性 | `common.copy` 对齐，无缺失/多余 |
+| 真机静默升级（`/S /UPDATE /R /ARGS`） | 安装成功、exe 更新至 44,632,576 B、DisplayVersion 1.0.0-gpui.1；**无自动拉起进程**、conhost 数不变（17→17）、无 `.old` 残留、无 UAC 提示 |
+| 真机主动启动 | 标题 `Watt Toolkit`、内存约 65 MB、conhost 零新增；`ProxyEnable=0`、hosts 无 `Steam++` |
+| 数据保留 | 7 个核心文件（证书、设置、IP 池、加速项目）SHA-256 与升级前完全一致 |
+

@@ -613,7 +613,8 @@ impl UpdateStore {
             })
             .await;
             match res {
-                // Windows：安装器已拉起，立即退出让安装器替换文件并重启（引擎已在服务层停掉）
+                // Windows：安装器已拉起，立即退出让安装器替换文件（引擎已在服务层停掉；
+                // 升级后不自动拉起主程序，避免 user 级安装器触发 requireAdministrator 弹 UAC）
                 Some(Ok(UpdateAction::ExitForInstaller)) => {
                     tracing::info!("更新安装器已启动，退出当前进程");
                     std::process::exit(0);

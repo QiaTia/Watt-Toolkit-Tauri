@@ -25,7 +25,8 @@
     "minimize": "Minimize",
     "maximize": "Maximize",
     "restore": "Restore",
-    "closeToTray": "Hide to Tray"
+    "closeToTray": "Hide to Tray",
+    "copy": "Copy"
   },
   "home": {
     "runningHint": "Traffic is being forwarded through the local proxy",

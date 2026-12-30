@@ -25,7 +25,8 @@
     "minimize": "Réduire",
     "maximize": "Agrandir",
     "restore": "Restaurer",
-    "closeToTray": "Masquer dans la zone de notification"
+    "closeToTray": "Masquer dans la zone de notification",
+    "copy": "Copier"
   },
   "home": {
     "runningHint": "Le trafic transite par le proxy local",

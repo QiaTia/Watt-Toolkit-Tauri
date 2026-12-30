@@ -5,11 +5,14 @@
 ;            /DICON=<icon.ico> scripts/packaging/windows-gpui.nsi
 ;
 ; 静默更新参数（由 watt_service::update::install::windows_impl 发起）：
-;   /S /UPDATE /R /ARGS <当前进程启动参数>
+;   /S /UPDATE /ARGS <当前进程启动参数>
 ;   - /S      NSIS 内置静默安装
 ;   - /UPDATE 更新安装：覆盖同目录 exe、重建快捷方式
-;   - /R      安装成功后重启应用（透传 /ARGS）
-;   - /ARGS   透传启动参数
+;   - /ARGS   透传启动参数（兼容保留，供将来按需重启使用）
+;
+; 不再由本安装器自动拉起主程序：安装器是 user 级，而主程序清单声明
+; requireAdministrator，user 级进程启动它会弹 UAC、打断「后台静默」并留下提权进程。
+; 兼容忽略历史 Tauri updater 传入的 /R；升级完成后由用户从快捷方式主动启动。
 ;
 ; 安装目录/主程序名/卸载键严格对齐已发布的 Tauri 0.6.0 NSIS 安装器：
 ;   InstallDir    : $LOCALAPPDATA\Watt Toolkit
@@ -61,12 +64,10 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "English"
 
 Var /GLOBAL IS_UPDATE
-Var /GLOBAL DO_RELAUNCH
 Var /GLOBAL LAUNCH_ARGS
 
 Function ParseCmdLine
   StrCpy $IS_UPDATE "0"
-  StrCpy $DO_RELAUNCH "0"
   StrCpy $LAUNCH_ARGS ""
 
   ${GetParameters} $0
@@ -78,13 +79,7 @@ Function ParseCmdLine
     goto +2
   StrCpy $IS_UPDATE "1"
 
-  ClearErrors
-  ${GetOptions} $0 "/R" $1
-  IfErrors 0 +3
-    StrCpy $DO_RELAUNCH "0"
-    goto +2
-  StrCpy $DO_RELAUNCH "1"
-
+  ; /R /ARGS 仅解析不执行重启：避免 user 级安装器触发主程序 UAC 提权。
   ClearErrors
   ${GetOptions} $0 "/ARGS" $LAUNCH_ARGS
   IfErrors 0 +2
@@ -131,10 +126,6 @@ Section "Install" SecInstall
   CreateDirectory "$SMPROGRAMS\${APPNAME}"
   CreateShortcut "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" "$INSTDIR\${MAIN_BIN}" "" "$INSTDIR\${MAIN_BIN}" 0
 
-  ; /R：重启应用并透传 /ARGS（ShellExecute 才能触发 exe 的 requireAdministrator 清单）
-  ${If} $DO_RELAUNCH == "1"
-    ExecShell "" "$INSTDIR\${MAIN_BIN}" "$LAUNCH_ARGS"
-  ${EndIf}
 SectionEnd
 
 Section "Uninstall"

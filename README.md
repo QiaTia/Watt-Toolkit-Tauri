@@ -52,8 +52,8 @@ Watt Toolkit 是基于 **Rust + GPUI** 的原生桌面端网络加速工具，�
 cargo run -p watt-toolkit-gpui
 ```
 
-- **Windows 权限**：发布产物清单声明 `requireAdministrator`（Hosts 模式需写系统 hosts），因此安装后的主程序需在**管理员权限**下运行；`cargo run` 直接调试的是 `asInvoker` 开发二进制，启用 Hosts 模式时同样建议在提权终端启动。
-- **Windows 后台静默**：主程序声明 GUI 子系统（`windows_subsystem = "windows"`），从快捷方式或提权启动时不会弹出 conhost / cmd 黑窗口；从已有终端启动时通过 `AttachConsole(ATTACH_PARENT_PROCESS)` 附着父控制台以保留 tracing 日志。关闭主窗口默认隐藏到托盘继续后台运行，托盘「退出」才真正结束进程。
+- **Windows 权限**：发布产物清单声明 `requireAdministrator`（Hosts 模式需写系统 hosts），因此安装后的主程序需在**管理员权限**下运行；`cargo run` 直接调试的是 `asInvoker` 开发二进制，启用 Hosts 模式时同样建议在提权终端启动。该提权提示由用户主动启动触发，静默升级过程不会额外弹 UAC。
+- **Windows 后台静默**：主程序声明 GUI 子系统（`windows_subsystem = "windows"`），从快捷方式或提权启动时不会弹出 conhost / cmd 黑窗口；从已有终端启动时通过 `AttachConsole(ATTACH_PARENT_PROCESS)` 附着父控制台以保留 tracing 日志。默认窗口 1080×720（可缩放，最小 920×640），自绘顶栏；关闭主窗口默认隐藏到托盘继续后台运行，托盘「退出」才真正结束进程。
 - **数据目录**：默认 `%APPDATA%\net.steampp.watttoolkit`（macOS 对应 Application Support），与历史 Tauri 版一致；可用 `WATT_DATA_DIR` 覆盖以便隔离测试或调试。
 - **VS Code**：`.vscode/tasks.json` 提供 `build-gpui`，`F5` 使用 cppvsdbg 直接调试 `target/debug/watt-toolkit-gpui.exe`。
 
@@ -100,7 +100,8 @@ APP_BIN=target/release/watt-toolkit-gpui VERSION=1.0.0-gpui.1 ARCH=aarch64 \
 
 推送 `v*` tag（如 `v1.0.0-gpui.1`）或手动触发 [release.yml](.github/workflows/release.yml) 后，CI 构建 Windows x86_64/arm64 NSIS 与 macOS x86_64/aarch64 `.app.tar.gz`，并用 `TAURI_SIGNING_PRIVATE_KEY` 调用 `scripts/packaging/release-manifest.mjs` 生成带 minisign 签名的 `latest.json` 上传至 GitHub Release。
 
-- **升级契约兼容**：`latest.json` 同时写 `{target}` 与 `{target}-{bundle}` 键，签名 trusted comment 携带 `version:`；安装器支持 `/S /UPDATE /R /ARGS` 静默替换，因此存量 Tauri 0.6.0 客户端可直接静默升级到 GPUI 版，证书、设置、IP 池与加速项目勾选均保留。
+- **升级契约兼容**：`latest.json` 同时写 `{target}` 与 `{target}-{bundle}` 键，签名 trusted comment 携带 `version:`；安装器支持 `/S /UPDATE /ARGS` 静默替换（兼容忽略历史 `/R`），因此存量 Tauri 0.6.0 客户端可直接静默升级到 GPUI 版，证书、设置、IP 池与加速项目勾选均保留。
+- **静默升级不自动拉起**：安装器为 `RequestExecutionLevel user`，而主程序清单为 `requireAdministrator`；由安装器自动拉起会弹 UAC 打断后台静默并留下提权进程，因此升级完成后不重启，由用户从快捷方式主动启动（兼容旧版 `/R` 参数将被忽略）。
 - **回滚**：历史 `v0.6.0` Tauri 安装包仍可从 Releases 下载回退。
 
 ## 平台与性能
