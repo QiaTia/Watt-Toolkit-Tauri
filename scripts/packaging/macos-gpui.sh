@@ -7,7 +7,7 @@
 #
 # 可选环境变量：
 #   APPLE_SIGNING_IDENTITY  传入后对 .app 做 codesign（--options runtime）
-#   ICON                    默认 src-tauri/icons/icon.icns
+#   ICON                    默认 app/icons/icon.icns
 #
 # 产物：
 #   $OUT_DIR/Watt.Toolkit_<version>_<arch>_app.tar.gz
@@ -24,7 +24,7 @@ APP_BIN="${APP_BIN:-$ROOT/target/release/watt-toolkit-gpui}"
 VERSION="${VERSION:?必须指定 VERSION}"
 ARCH="${ARCH:-$(uname -m)}"
 OUT_DIR="${OUT_DIR:-$ROOT/dist}"
-ICON="${ICON:-$ROOT/src-tauri/icons/icon.icns}"
+ICON="${ICON:-$ROOT/app/icons/icon.icns}"
 
 [[ -f "$APP_BIN" ]] || { echo "找不到 GPUI 二进制: $APP_BIN" >&2; exit 1; }
 [[ -f "$ICON" ]] || { echo "找不到图标: $ICON" >&2; exit 1; }

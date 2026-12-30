@@ -1,7 +1,7 @@
 //! i18n：5 语言（zh-Hans / zh-Hant / ja / en / fr）。
 //!
-//! 语言包：`app/locales/*.json`（由 `scripts/convert-locales.mjs` 从 `ui/src/locales/*.ts`
-//! 一次性转换；占位符 `{name}` → `%{name}`），`rust-i18n` 在 lib.rs 根初始化。
+//! 语言包：`app/locales/*.json`（5 语言唯一事实来源，占位符语法 `%{name}`），
+//! `rust-i18n` 在 lib.rs 根初始化。
 //!
 //! 约定：
 //! - 静态键用 `rust_i18n::t!("nav.home")`；动态键（如 `Page::label_key()`）用 [`t`]。

@@ -7,11 +7,11 @@
 //! `scripts/packaging/app.manifest`（保留 gpui 的 DPI/Heap 设置 + requireAdministrator）
 //! 替换这一份 RT_MANIFEST，保证 Hosts 模式可写系统 hosts。
 //!
-//! 图标复用 `src-tauri/icons/icon.ico`，与 Tauri 版外观一致。
+//! 图标取自 `app/icons/icon.ico`，沿用既有品牌外观与文件属性。
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=../src-tauri/icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.ico");
 
     if !cfg!(target_os = "windows") {
         return;
@@ -19,7 +19,7 @@ fn main() {
 
     let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let icon = root
-        .join("../src-tauri/icons/icon.ico")
+        .join("icons/icon.ico")
         .canonicalize()
         .expect("找不到 icon.ico");
     // rc.exe 会把路径中的 `\a` 等当作转义序列，且不接受 `\\?\` 扩展路径前缀：

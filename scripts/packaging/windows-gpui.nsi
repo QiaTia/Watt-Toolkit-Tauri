@@ -34,7 +34,7 @@ Unicode true
   !error "缺少 /DOUTFILE=<path to setup.exe>"
 !endif
 !ifndef ICON
-  !define ICON "..\..\src-tauri\icons\icon.ico"
+  !define ICON "..\..\app\icons\icon.ico"
 !endif
 
 !define APPNAME "Watt Toolkit"

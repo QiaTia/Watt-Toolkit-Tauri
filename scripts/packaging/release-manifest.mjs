@@ -12,8 +12,8 @@
  *     --artifact darwin-aarch64=dist/Watt.Toolkit_1.0.0-gpui.1_aarch64_app.tar.gz
  *
  * 说明：
- * - 私钥来自 CI Secrets `TAURI_SIGNING_PRIVATE_KEY`（与 `src-tauri/tauri.conf.json`
- *   `plugins.updater.pubkey` / `watt_service::update::verify::UPDATE_PUBKEY` 对应），
+ * - 私钥来自 CI Secrets `TAURI_SIGNING_PRIVATE_KEY`（与历史 Tauri 0.6.0 的 pubkey /
+ *   `watt_service::update::verify::UPDATE_PUBKEY` 对应），
  *   这样 Tauri 0.6.0 存量客户端与 GPUI 新客户端都能验签通过。
  * - 每个平台同时写 `{target}` 与 `{target}-{bundle}` 两个键：前者供 Tauri 0.6.0
  *   使用，后者供 GPUI updater 按 bundle 优先匹配；两者指向同一产物与签名。

@@ -11,7 +11,7 @@ use gpui_kit::{AssetSource, Result, SharedString};
 
 /// 应用图标资源路径（`img()` 引用）
 pub const APP_ICON: &str = "images/app-icon.png";
-const APP_ICON_BYTES: &[u8] = include_bytes!("../../src-tauri/icons/128x128.png");
+const APP_ICON_BYTES: &[u8] = include_bytes!("../icons/128x128.png");
 
 // 应用额外用到的 Lucide 图标（侧栏导航 + 顶栏更新入口 / 弹窗关闭）
 gpui_kit::assets::icon_assets!(

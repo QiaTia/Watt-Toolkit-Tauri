@@ -33,7 +33,7 @@ pub enum UpdateAction {
     Relaunch,
 }
 
-/// 官方更新源（与 `src-tauri/tauri.conf.json` 的 `plugins.updater.endpoints` 一致）。
+/// 官方更新源（与历史 Tauri 0.6.0 内置更新端点一致）。
 pub const OFFICIAL_UPDATE_ENDPOINT: &str =
     "https://github.com/QiaTia/Watt-Toolkit-Tauri/releases/latest/download/latest.json";
 

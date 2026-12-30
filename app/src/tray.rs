@@ -23,7 +23,7 @@ const MENU_OPEN: &str = "watt-open-main";
 const MENU_QUIT: &str = "watt-quit";
 
 /// 复用现有应用图标（32×32 PNG）
-const ICON_PNG: &[u8] = include_bytes!("../../src-tauri/icons/32x32.png");
+const ICON_PNG: &[u8] = include_bytes!("../icons/32x32.png");
 
 fn toggle_label(running: bool) -> &'static str {
     if running {

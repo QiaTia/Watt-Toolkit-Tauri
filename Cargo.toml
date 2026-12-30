@@ -10,7 +10,6 @@ members = [
     "crates/watt-config",
     "crates/watt-cloud",
     "crates/watt-service",
-    "src-tauri",
     "app",
 ]
 
@@ -45,7 +44,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dashmap = "6"
 thiserror = "2"
 anyhow = "1"
-async-trait = "0.1"
 bytes = "1"
 base64 = "0.22"
 urlencoding = "2"

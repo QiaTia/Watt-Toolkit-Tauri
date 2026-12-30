@@ -9,8 +9,8 @@
 use base64::Engine as _;
 use minisign_verify::{PublicKey, Signature};
 
-/// 更新验签公钥：与 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey` 一致
-/// （内容为 minisign 公钥文件的 base64）。
+/// 更新验签公钥：与历史 Tauri 0.6.0 内置 `plugins.updater.pubkey` 一致
+/// （内容为 minisign 公钥文件的 base64，保证存量用户静默升级链不断）。
 pub const UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY4QjZGRTdEN0RCMjE1QzYKUldUR0ZiSjlmZjYyK040aFJqV1JLZU5Jc1J5Ui9WbVdKdlJoNW5HVEdNNWgwb1hiK0lzUzBRNkYK";
 
 fn decode_base64_text(encoded: &str) -> Result<String, String> {

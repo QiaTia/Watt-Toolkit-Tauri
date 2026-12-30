@@ -1,124 +1,124 @@
 # Watt Toolkit
 
-Watt Toolkit 是一个基于 Tauri 2 + Rust + Vue 3 的桌面端网络加速工具，目标是为 Windows / macOS / Linux 平台提供轻量、可扩展的代理与网络管理能力。
+Watt Toolkit 是基于 **Rust + GPUI** 的原生桌面端网络加速工具，提供系统代理、Hosts、PAC 等加速模式，以及证书管理、IP 池、连通性探测与日志诊断能力。
 
-本仓库为重构后的 Tauri 版本，前端位于 `ui/`，后端/应用壳位于 `src-tauri/`，核心能力实现位于 `crates/`。
+本仓库已完成从 Tauri 2 + Vue 3 到 GPUI 原生界面的迁移（迁移规划与执行记录见 [doc/gpui-migration-plan.md](doc/gpui-migration-plan.md)）：界面不再依赖 WebView / 前端运行时，旧 `ui/` 与 `src-tauri/` 已移除；业务能力统一由宿主无关的 `watt-service` 层提供。
 
 ## 目录结构
 
-- `ui/`：Vue 3 + Vite 前端界面
-- `src-tauri/`：Tauri 应用壳与原生集成
-- `crates/`：Rust 业务模块（核心代理、证书、DNS、Hosts、配置、云端能力等）
-- `doc/`：设计文档、迁移说明与实施记录
+```text
+.
+├── app/                       # GPUI 应用外壳（二进制 watt-toolkit-gpui）
+│   ├── src/
+│   │   ├── main.rs / lib.rs   # 入口、服务初始化与退出清理
+│   │   ├── shell.rs           # 侧栏 + 顶栏 + 页面缓存 + 有/无原生标题栏
+│   │   ├── services.rs        # AppServices 生命周期、引擎启停与事件订阅
+│   │   ├── single_instance.rs / tray.rs / platform.rs  # 单实例、托盘与外链
+│   │   ├── theme.rs / i18n.rs / ui_state.rs / update.rs
+│   │   ├── views/             # Home / Accelerator / IpPool / Settings / Logs / About / UpdateModal
+│   │   └── widgets/           # confirm / toast 等复用组件
+│   ├── locales/               # 5 语言 rust-i18n 资源（zh-Hans / zh-Hant / ja / en / fr，唯一事实来源）
+│   ├── icons/                 # 应用图标（ico / icns / png）
+│   └── build.rs               # Windows 图标与 VERSIONINFO 资源嵌入
+├── crates/
+│   ├── watt-service/          # 宿主无关应用服务层（44 个命令体下沉、EventBus、自研 updater）
+│   └── watt-{core,cert,hosts,elevate,script,dns,config,cloud}/  # 8 个业务 crate
+├── scripts/packaging/         # NSIS / macOS .app / manifest 替换 / latest.json 签名脚本
+├── doc/                       # 设计文档、排障笔记、迁移规划与执行记录
+├── .github/workflows/         # CI（clippy + 测试）与 Release（打包 + 签名发布）
+└── h2_probe.cjs               # 经 CONNECT 隧道、指定 ALPN 的 HTTP/2 诊断探针
+```
+
+分层依赖：`views / GPUI Entity → AppServices (watt-service) → 8 个业务 crate`。`watt-service` 不依赖任何 UI 框架，可独立测试。
 
 ## 技术栈
 
-- Tauri 2
-- Rust 2021
-- Vue 3 + TypeScript
-- Vite
-- pnpm
+- **界面**：Rust 2021、`gpui-kit ~1.2`（`gpui 0.3.0`）、`rust-i18n`、`tray-icon` + `muda`
+- **网络与加密**：`tokio`、`reqwest`、`rustls`、`hickory-resolver`、`rquickjs`、`minisign-verify`
+- **打包**：Windows NSIS（`makensis`）、macOS `.app.tar.gz`、minisign 签名 `latest.json`
 
 ## 运行要求
 
-- Node.js 20+ / 22+
-- pnpm 9+
-- Rust stable
-- 以及 Tauri 2 所需的系统依赖
+- Rust stable（CI 锁定 `1.96.0`）
+- Windows：MSVC / Visual Studio Build Tools、Windows SDK；打包还需 NSIS（`makensis`）
+- macOS：Xcode Command Line Tools
 
-Windows 需要额外确认以下环境：
-
-- MSVC / Visual Studio Build Tools
-- Windows SDK
-
-Linux 可能还需要安装：
-
-- `libwebkit2gtk-4.1-dev`
-- `libgtk-3-dev`
-- `libayatana-appindicator3-dev`
-- `librsvg2-dev`
-- `patchelf`
-
-macOS 需要：
-
-- Xcode Command Line Tools
+> **Linux 暂不支持**：首期不做 Linux 平台适配与打包（见规划 D2）。
 
 ## 本地开发
 
-在仓库根目录执行：
-
 ```bash
-# 安装前端依赖
-pnpm install --dir ui
-
-# 运行 Tauri 开发模式（会自动启动前端 dev server）
-cargo tauri dev
+# 构建并运行 GPUI 客户端
+cargo run -p watt-toolkit-gpui
 ```
 
-> **Windows 注意**：应用清单声明了 `requireAdministrator`（Hosts 模式需要写系统 hosts），
-> 因此 `cargo tauri dev` / 直接运行 `target\debug\watt-toolkit-app.exe` 都必须在
-> **管理员权限的终端**里执行（非提权终端下 CreateProcess 会以 `os error 740`
-> 「请求的操作需要提升」失败）。macOS / Linux 不受影响。
->
-> `cargo test` 同理：`--lib` 目标的测试可在普通终端跑，但 bin 目标的测试二进制同样带清单，
-> 在非管理员终端会以 740 失败（`cargo test -p watt-toolkit-app --lib` 可绕过）。
+- **Windows 权限**：发布产物清单声明 `requireAdministrator`（Hosts 模式需写系统 hosts），因此安装后的主程序需在**管理员权限**下运行；`cargo run` 直接调试的是 `asInvoker` 开发二进制，启用 Hosts 模式时同样建议在提权终端启动。
+- **数据目录**：默认 `%APPDATA%\net.steampp.watttoolkit`（macOS 对应 Application Support），与历史 Tauri 版一致；可用 `WATT_DATA_DIR` 覆盖以便隔离测试或调试。
+- **VS Code**：`.vscode/tasks.json` 提供 `build-gpui`，`F5` 使用 cppvsdbg 直接调试 `target/debug/watt-toolkit-gpui.exe`。
 
-如果你希望单独启动前端：
+### 调试钩子（仅 debug 构建）
 
-```bash
-pnpm --dir ui dev
-```
+| 环境变量 | 用途 |
+|----------|------|
+| `WATT_GPUI_PAGE=home\|accelerator\|pool\|settings\|logs\|about` | 指定首屏页面，跳过默认 landing 规则 |
+| `WATT_GPUI_SMOKE=start\|start-quit` | 启动 1.5s 后自动开启加速；`start-quit` 待引擎运行后自动退出 |
+| `WATT_GPUI_UPDATE_DEMO=available\|modal\|downloading\|installing\|error` | 注入更新 UI 演示态（不触发真实网络检查） |
 
-## 生产构建
-
-在项目根目录执行：
+### 测试与静态检查
 
 ```bash
-# 1) 安装前端依赖
-pnpm install --dir ui
-
-# 2) 构建前端
-pnpm --dir ui build
-
-# 3) 构建 Tauri 桌面应用
-cargo tauri build
+cargo test --workspace --lib                # 业务与 UI 单元测试
+cargo test -p watt-toolkit-gpui             # 含无头页面/外壳集成用例
+cargo test -p watt-core --test proxy_integration
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-如果是 Tauri CLI 直接构建，也可以使用：
+## 生产构建与打包
 
 ```bash
-cd src-tauri
-cargo tauri build
+# 1) 构建 release 二进制
+cargo build -p watt-toolkit-gpui --release
+
+# 2) Windows：替换清单为 requireAdministrator 并生成 NSIS 安装器
+python scripts/packaging/patch-manifest.py target/release/watt-toolkit-gpui.exe
+"/c/Program Files (x86)/NSIS/makensis.exe" \
+  /DVERSION=1.0.0-gpui.1 \
+  /DBIN="D:\...\target\release\watt-toolkit-gpui.exe" \
+  /DICON="D:\...\app\icons\icon.ico" \
+  /DOUTFILE="Watt.Toolkit_1.0.0-gpui.1_x64-setup.exe" \
+  scripts/packaging/windows-gpui.nsi
+
+# 3) macOS：组装 Watt Toolkit.app 与 .app.tar.gz
+APP_BIN=target/release/watt-toolkit-gpui VERSION=1.0.0-gpui.1 ARCH=aarch64 \
+  OUT_DIR=dist bash scripts/packaging/macos-gpui.sh
 ```
 
-## 发行构建
+> `app/build.rs` 仅嵌入图标与版本信息；gpui 0.3 默认已嵌入 `asInvoker` 清单，故 Windows 发布包在打包阶段用 `patch-manifest.py` 通过 `UpdateResourceW` 替换为「gpui DPI/SegmentHeap + `requireAdministrator`」合并清单。
 
-仓库中已提供 GitHub Actions 发布工作流：
+## 发行与自动更新
 
-- [.github/workflows/release.yml](.github/workflows/release.yml)
+推送 `v*` tag（如 `v1.0.0-gpui.1`）或手动触发 [release.yml](.github/workflows/release.yml) 后，CI 构建 Windows x86_64/arm64 NSIS 与 macOS x86_64/aarch64 `.app.tar.gz`，并用 `TAURI_SIGNING_PRIVATE_KEY` 调用 `scripts/packaging/release-manifest.mjs` 生成带 minisign 签名的 `latest.json` 上传至 GitHub Release。
 
-该工作流会在推送 `v*` tag 或手动触发时执行，自动构建：
+- **升级契约兼容**：`latest.json` 同时写 `{target}` 与 `{target}-{bundle}` 键，签名 trusted comment 携带 `version:`；安装器支持 `/S /UPDATE /R /ARGS` 静默替换，因此存量 Tauri 0.6.0 客户端可直接静默升级到 GPUI 版，证书、设置、IP 池与加速项目勾选均保留。
+- **回滚**：历史 `v0.6.0` Tauri 安装包仍可从 Releases 下载回退。
 
-- Windows x86_64 / arm64
-- macOS x86_64 / aarch64
-- Linux `deb` / `AppImage`
+## 平台与性能
 
-发布时使用的 tag 语义为：
+- **Windows**：全量功能与真机验收（含静默升级、关闭隐藏到托盘、单实例唤起）。
+- **macOS**：支持构建、`.app` 打包、Gatekeeper 脚本与更新；特权与单实例/隐藏待 mac 真机验收。
+- **静止主界面内存对比**（Windows x86_64，隔离数据目录，含全部子进程）：Tauri 0.6.0 约 396 MB Working Set / 260 MB Private（7 进程，含 6 个 WebView2）；GPUI 1.0.0-gpui.1 约 81 MB / 68 MB（1 主进程），常驻内存下降约 **75%–80%**。安装器体积由 7.47 MiB 增至 11.02 MiB（原生静态链接），冷启动窗口可见耗时基本持平。详细数据见规划 §22.3。
 
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
+## 文档索引
 
-## 备注
+- [doc/gpui-migration-plan.md](doc/gpui-migration-plan.md)：GPUI 迁移规划、决策记录（D1–D5）与 M0–M6 执行记录
+- [doc/MEMORY.md](doc/MEMORY.md)：代理链路、HTTP/2 差异与排障要点
+- [doc/Watt Toolkit.md](doc/Watt%20Toolkit.md)、[doc/task.md](doc/task.md)：历史需求与问题排查记录
+- [doc/auto-update-plan.md](doc/auto-update-plan.md)、[doc/迁移一致性审计.md](doc/迁移一致性审计.md)：更新契约与一致性审计
 
-- 本仓库前端使用 `pnpm`，不是 npm；CI 中也应使用 `pnpm install --dir ui --frozen-lockfile`。
-- Tauri 配置中 `beforeDevCommand` 与 `beforeBuildCommand` 已按当前仓库路径设定为 `pnpm --dir ../ui dev` 和 `pnpm --dir ../ui build`。
-- 发布脚本中的项目名已从原来其他项目的命名改为当前仓库的 `Watt Toolkit`。
+## 参考项目
 
-##
-参考项目:
 [https://github.com/WattToolkit/WattToolkit](https://github.com/WattToolkit/WattToolkit)
+
 ## 许可证
 
 本项目采用 GPL-3.0 许可证，详情见 [LICENSE](LICENSE)。

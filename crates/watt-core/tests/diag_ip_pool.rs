@@ -5,7 +5,7 @@
 //! cargo test -p watt-core --test diag_ip_pool -- --ignored --nocapture
 //! ```
 //!
-//! 解析器链与 `src-tauri/src/commands/ip_pool.rs::build_resolvers` 保持一致，
+//! 解析器链与 `crates/watt-service/src/ip_pool.rs::build_resolvers` 保持一致，
 //! 用于判断内置公共 DoH（IP 直连端点）是否真的可用、以及整条刷新的实际耗时。
 
 use std::sync::Arc;

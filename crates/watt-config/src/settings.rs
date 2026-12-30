@@ -203,7 +203,7 @@ pub struct UpdateSettings {
     pub auto_check: bool,
     /// 自动检查的最小间隔（小时）；<=0 视为每次启动都检查
     pub check_interval_hours: u64,
-    /// 自定义更新源（镜像 / 自建 latest.json），None = 用 tauri.conf.json 默认
+    /// 自定义更新源（镜像 / 自建 latest.json），None = 用内置官方更新源
     pub endpoint: Option<String>,
     /// 用户选择「跳过」的版本
     pub skipped_version: Option<String>,

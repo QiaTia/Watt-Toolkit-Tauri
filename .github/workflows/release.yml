@@ -20,7 +20,7 @@ env:
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
-  # 版本号一致性门禁：workspace / tauri.conf.json / ui/package.json / tag 四者必须相同。
+  # 版本号一致性门禁：workspace 版本必须与 tag 一致（手动触发时按 workspace 版本建 tag）。
   version-check:
     name: Version check
     runs-on: ubuntu-latest
@@ -31,17 +31,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: 校验四处版本号一致
+      - name: 校验 workspace 版本与 tag 一致
         id: read
         run: |
           WS=$(grep -m1 '^version = ' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
-          TC=$(grep -m1 '"version"' src-tauri/tauri.conf.json | sed 's/.*"\([0-9][^"]*\)".*/\1/')
-          PKG=$(grep -m1 '"version"' ui/package.json | sed 's/.*"\([0-9][^"]*\)".*/\1/')
-          echo "workspace=$WS tauri=$TC package=$PKG ref=$GITHUB_REF"
-          if [ "$WS" != "$TC" ] || [ "$WS" != "$PKG" ]; then
-            echo "::error::三处版本号不一致：workspace=$WS tauri=$TC package=$PKG"
-            exit 1
-          fi
+          echo "workspace=$WS ref=$GITHUB_REF"
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             TAG="${GITHUB_REF_NAME#v}"
             if [ "$WS" != "$TAG" ]; then
@@ -128,7 +122,7 @@ jobs:
         shell: pwsh
         run: |
           $bin = Join-Path (Get-Location) "target\${{ matrix.rust_target }}\release\watt-toolkit-gpui.exe"
-          $icon = Join-Path (Get-Location) "src-tauri\icons\icon.ico"
+          $icon = Join-Path (Get-Location) "app\icons\icon.ico"
           $setup = "Watt.Toolkit_${env:VERSION}_${{ matrix.setup_suffix }}-setup.exe"
           & $env:MAKENSIS `
             "/DVERSION=$env:VERSION" `

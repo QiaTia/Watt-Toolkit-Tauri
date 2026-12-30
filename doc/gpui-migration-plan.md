@@ -827,3 +827,51 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 1. **manifest 处理**：gpui 0.3 默认启用 `windows-manifest`，Cargo 无法关闭传递依赖的 default feature，故改为打包阶段 `UpdateResourceW` 替换；`cargo run` 直接调试的 exe 仍为 `asInvoker`（需在提权终端启动，与既有 M2–M4 真机验证方式一致），发布产物均已提升为 `requireAdministrator`。
 2. **公钥与演练**：仓库不含官方 minisign 私钥，真机演练使用一次性测试密钥对（仅编译临时测试程序，演练后 `verify.rs` 已还原官方公钥）；正式发布时 CI 使用 `TAURI_SIGNING_PRIVATE_KEY` 签名，与存量 Tauri 0.6.0 内置公钥一致。
 3. **M6 待做**：`feat/gpui` 合入并发布后删除 `ui/` 与 `src-tauri/` 残留 UI 配置（D5），同步调整 `version-check` 门禁；macOS 侧实际构建/签名/Gatekeeper/单实例/关闭隐藏仍需 mac 真机验收（D2：Windows 全量验收）；中文 IME 组字与托盘点击属人工验收项。
+
+---
+
+## 二十二、M6 执行记录：旧壳清理、全量回归与性能对比（2026-12-30，`feat/gpui` 分支）
+
+> 完成 D5 清理与 M6 回归/性能项：删除 `ui/` 与 `src-tauri/` Tauri 壳，图标资源迁至 `app/icons/`，CI/Release/IDE 配置与 README 全面对齐 GPUI 架构。
+
+### 22.1 产出
+
+| 文件 | 改动 |
+|------|------|
+| `app/icons/`（52 文件） | 由 `src-tauri/icons/` 整体 `git mv`，保留全部品牌资源；`app/build.rs`、`app/src/assets.rs`、`app/src/tray.rs`、`scripts/packaging/{windows-gpui.nsi,macos-gpui.sh}`、`.github/workflows/release.yml` 路径同步更新 |
+| `ui/`、`src-tauri/` | 完整删除（Vue 前端 43 文件 + Tauri 壳 26 文件 + 图标已迁移）；`Cargo.lock` 移除 114 个依赖包（含 11 个 `tauri*`），新增 6 个；`Cargo.toml` 移除 `"src-tauri"` 成员与不再使用的 `async-trait` workspace 依赖 |
+| `scripts/convert-locales.mjs`、`scripts/dev-up.ps1` | 删除一次性迁移脚本与 vite 调试前置脚本；`app/locales/*.json` 成为 5 语言唯一事实来源 |
+| `.github/workflows/ci.yml` | 删除 `frontend` job；`rust` job 新增 `cargo test -p watt-toolkit-gpui`（含 5 个无头页面用例 + 2 个外壳用例） |
+| `.github/workflows/release.yml` | `version-check` 门禁由「workspace / tauri.conf.json / ui/package.json / tag 四处一致」简化为「workspace 版本与 tag 一致」；安装器图标路径改 `app\icons\icon.ico` |
+| `.gitignore`、`.vscode/{launch,tasks}.json` | 清理 `ui/`、`src-tauri/` 忽略项；F5 调试改为 `cargo build -p watt-toolkit-gpui` → `target/debug/watt-toolkit-gpui.exe` |
+| `README.md` | 按 GPUI 架构重写：目录结构、技术栈、运行要求、本地调试、打包与发布、数据目录与升级契约、平台支持与文档索引 |
+
+### 22.2 全量回归
+
+| 检查 | 结果 |
+|------|------|
+| `cargo check --workspace` | 通过 |
+| `cargo test --workspace --lib` | 全部通过（watt-core 137、watt-service 49、watt-toolkit-gpui 38、watt-cert 24、watt-cloud 24、watt-config 16、watt-hosts 16、watt-elevate 12、watt-dns 11、watt-script 17） |
+| `cargo test -p watt-toolkit-gpui` | lib 38 + `tests/pages.rs` 5 + `tests/shell.rs` 2 通过 |
+| `cargo test -p watt-core --test cookie_forwarding` / `--test proxy_integration` | 1 / 19 通过 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过（仅仓库原有 5 处 unused dependency 提示） |
+| NSIS 编译（新图标路径） | `makensis` 通过，安装包 11,557,928 B |
+
+### 22.3 性能对比（Windows x86_64，隔离数据目录，静止主界面，5s 稳定后采样）
+
+> 为公平对比，将 Tauri 0.6.0 与 GPUI 1.0.0-gpui.1 两份 release 二进制的 RT_MANIFEST 均改为 `asInvoker`（两版发布产物均为 `requireAdministrator`，权限级别不影响 UI 进程内存/启动）；各测 2 次取近似值。窗口可见时间不含 WebView2 首屏渲染完成，仅作冷启动窗口创建对比。
+
+| 指标 | Tauri 0.6.0（WebView2） | GPUI 1.0.0-gpui.1 | 变化 |
+|------|------------------------:|-------------------:|------|
+| 主窗口可见耗时 | 37 / 99 ms | 62 / 56 ms | 基本持平 |
+| 常驻 Working Set（含子进程） | **395.8 / 395.6 MB** | **80.8 / 81.2 MB** | **约 -79.5%（4.9×）** |
+| 常驻 Private Memory（含子进程） | **252.8 / 267.8 MB** | **67.7 / 68.1 MB** | **约 -74.2%（3.8×）** |
+| 进程数 | 7（主进程 + 6 × `msedgewebview2`） | 1（另含终端附带的 `conhost`） | 无 WebView2 常驻 |
+| 主程序体积 | 26,755,584 B（25.5 MiB） | 44,941,312 B（42.9 MiB） | +68%（原生 GPUI 依赖静态链接） |
+| NSIS 安装包体积 | 7,836,214 B（7.47 MiB） | 11,557,928 B（11.02 MiB） | +47% |
+| `Cargo.lock` 依赖包 | 含 11 个 `tauri*` | 移除 114 个包 | 依赖链显著收敛 |
+
+### 22.4 剩余事项
+
+1. **灰度与回滚**：`feat/gpui` 尚未 push / 打 tag / 发布；发布 `v1.0.0-gpui.1` 预发布后观察一版，历史 `v0.6.0` Tauri 安装包仍可直接下载回退；正式发布需 CI 提供官方 `TAURI_SIGNING_PRIVATE_KEY`。
+2. **人工验收**：macOS 真机构建/签名/Gatekeeper/单实例/关闭隐藏（D2：Windows 全量验收）；中文 IME 组字与托盘点击。
