@@ -165,17 +165,28 @@ mod imp {
         }
     }
 
-    /// 隐藏主窗口（关闭按钮 → 驻留托盘）。返回是否找到并隐藏了窗口。
+    /// 隐藏主窗口（关闭按钮 → 驻留托盘）。只操作已记录的主窗口 HWND，不做按标题查找
+    /// （避免无头测试或其它实例误隐藏同名窗口）。返回是否找到并隐藏了窗口。
     pub fn hide_main_window() -> bool {
-        match find_main_hwnd() {
-            Some(hwnd) => {
-                unsafe {
-                    ShowWindow(hwnd, SW_HIDE);
-                }
-                true
-            }
-            None => false,
+        let hwnd = MAIN_HWND.load(Ordering::SeqCst);
+        if hwnd == 0 {
+            return false;
         }
+        unsafe {
+            ShowWindow(hwnd as HWND, SW_HIDE);
+        }
+        true
+    }
+
+    /// 关闭按钮 → 隐藏到托盘（拦截关闭请求，对齐 Tauri `CloseRequested` 的
+    /// `prevent_close + hide`）。返回 `true` 表示已拦截（窗口仅隐藏、进程与引擎继续运行）；
+    /// `false` 表示按默认行为关闭窗口。
+    ///
+    /// 真实运行中 `record_main_window` 在 `Shell` 构造前已写入 HWND；无头测试没有原生
+    /// 窗口，此时只拦截不调用任何平台 API（测试平台的 `minimize` 未实现）。
+    pub fn intercept_close_request() -> bool {
+        let _ = hide_main_window();
+        true
     }
 
     /// 同步原生标题栏明暗（Windows 10 2004+ `DWMWA_USE_IMMERSIVE_DARK_MODE=20`，
@@ -227,11 +238,16 @@ mod imp {
         false
     }
 
+    /// 非 Windows：隐藏/单实例仍为占位，不拦截关闭请求（按 GPUI 默认关闭窗口）
+    pub fn intercept_close_request() -> bool {
+        false
+    }
+
     /// 非 Windows 平台标题栏由系统外观决定（macOS 另在 AppKit 阶段补齐）
     pub fn set_title_bar_dark(_dark: bool) {}
 }
 
 pub use imp::{
-    acquire_or_focus_existing, focus_main_window, hide_main_window, record_main_window,
-    set_title_bar_dark,
+    acquire_or_focus_existing, focus_main_window, hide_main_window, intercept_close_request,
+    record_main_window, set_title_bar_dark,
 };

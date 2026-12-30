@@ -1312,6 +1312,41 @@ fn update_ui_banner_modal_about_and_settings_flow(cx: &mut TestAppContext) {
     assert!(!store.read_with(&cx, |s, _| s.modal_open()));
     assert!(store.read_with(&cx, |s, _| s.should_notify()));
 
+    /* 8b. Esc 关闭：非忙碌态 Esc 关闭弹窗；下载中 Esc 无效 */
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| s.open_modal(cx));
+    });
+    draw(&mut cx);
+    draw(&mut cx); // defer_in 把焦点交给弹窗遮罩层
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(
+        !store.read_with(&cx, |s, _| s.modal_open()),
+        "非忙碌态 Esc 应关闭更新弹窗"
+    );
+
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| {
+            s.open_modal(cx);
+            s.set_progress_for_tests(1, Some(10), 1.0, Some(9), cx);
+        });
+    });
+    draw(&mut cx);
+    draw(&mut cx);
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(
+        store.read_with(&cx, |s, _| s.modal_open()),
+        "下载中 Esc 不应关闭更新弹窗"
+    );
+    cx.update(|_window, cx| {
+        store.update(cx, |s, cx| {
+            s.set_available_for_tests(update_info("9.9.9"), cx);
+            s.close_modal(cx);
+        });
+    });
+    draw(&mut cx);
+
     /* 9. 「稍后」：关闭弹窗且本次会话不再提示 */
     cx.update(|_window, cx| {
         store.update(cx, |s, cx| s.open_modal(cx));

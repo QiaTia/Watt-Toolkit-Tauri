@@ -741,7 +741,7 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 - **状态与进度**：下载阶段按钮 loading 且无关闭 X/遮罩不可关闭/无稍后/跳过/安装按钮；进度百分比：安装 100、总量未知 99（对齐 Vue），已下载/总量/速度/剩余时间按 500ms 采样；下载完成后服务层停引擎再安装，`installing` 阶段进度条成功色。
 - **安装收尾**：Windows `UpdateAction::ExitForInstaller` → 宿主直接 `std::process::exit(0)`（服务层已停引擎并还原 hosts/代理）；macOS `Relaunch` → 拉起新进程后 `quit`（旧进程退出走完整清理链路）。
 - **偏差**：
-  1. 弹窗为自绘全屏遮罩 + 620px 面板（而非 gpui-kit `Dialog`），因为 busy 态需动态隐藏关闭按钮/禁止遮罩关闭且底部按钮随状态切换；未接管 Esc 关闭（可通过 X/遮罩/稍后/跳过关闭）。
+  1. 弹窗为自绘全屏遮罩 + 620px 面板（而非 gpui-kit `Dialog`），因为 busy 态需动态隐藏关闭按钮/禁止遮罩关闭且底部按钮随状态切换；非忙碌态 Esc 关闭已在 §20 补齐。
   2. `lastCheckAt` 持久化到 `UiState.json`（`updateLastCheckMs`）而非浏览器 localStorage，保证 GPUI 与 Tauri 版 WebView 口径一致（升级后首次启动会重新检查一次）。
   3. 设置页「更新源」等草稿仍以本页内存为编辑态，仅在 store 外部变更（初始加载/跳过/清除）时回灌，避免打断用户输入。
 
@@ -760,3 +760,35 @@ D1–D5 已于 2026-12-29 确认，结论见 **§1.4**，摘要：
 1. **打包与发布产物**：GPUI 二进制 Windows NSIS 安装器（支持 `/S /UPDATE /R /ARGS` 重启语义）、macOS `.app` + `.tar.gz` 更新包；发布脚本生成 `latest.json` 并调用 minisign 签名（建议确认全量签名携带 `version:`，届时可将 `REQUIRE_SIGNED_VERSION` 收紧为 true）；清理 `tauri.conf.json` 中旧 updater 配置。
 2. **升级链路实测**：Tauri 0.6.0 安装版 → GPUI 版真实静默升级，验证证书/设置/IP 池缓存/勾选加速项保留；完成后进入 M6。
 3. 可选项（人工验收）：macOS Gatekeeper 提示区与脚本复制、真实下载/安装重启链路需在 mac 真机与真实发布产物上验证；中文 IME 组字、托盘点击仍属既有待人工确认项。
+
+---
+
+## 二十、功能补全：关闭到托盘与更新弹窗 Esc（2026-12-30，`feat/gpui` 分支）
+
+> 打包/发布前先补齐两处功能缺口：M3 外壳重写时遗漏的「关闭隐藏到托盘」（Tauri 版 `CloseRequested` 行为）与更新弹窗的 Esc 关闭偏差（§19.2）。
+
+### 20.1 产出
+
+| 文件 | 职责 |
+|------|------|
+| `app/src/shell.rs` | `Shell::new` 恢复 `window.on_window_should_close(cx, ...)` → `single_instance::intercept_close_request()`：关闭按钮隐藏到托盘，引擎继续后台运行；真正退出只走托盘「退出」（`cx.quit` → main 退出清理） |
+| `app/src/single_instance.rs` | Windows 新增 `intercept_close_request()`：仅对 `record_main_window` 记录的 HWND 执行 `SW_HIDE`（`hide_main_window` 同样不再按标题 `FindWindowW` 兜底，避免无头测试/其它实例误隐藏同名窗口）；无原生句柄（无头测试）只拦截不调平台 API。非 Windows 返回 `false`（隐藏/单实例仍占位，按 GPUI 默认关闭） |
+| `app/src/views/update_modal.rs` | 新增 `DismissUpdateModal` action、`MODAL_CONTEXT` key context 与 `FocusHandle`：弹窗打开首帧 `defer_in` 聚焦遮罩层，`Esc` 经 key binding 命中 action；仅非忙碌态关闭（下载/安装中与遮罩点击、X 一致不可关闭）；关闭后经 store 观察重置聚焦标记，下次打开重新聚焦 |
+| `app/tests/shell.rs` | 新增 `closing_main_window_is_intercepted_to_hide_in_tray`：`simulate_close()` 返回 `false`、拦截后外壳仍可绘制 |
+| `app/tests/pages.rs` | 更新 UI 用例新增步骤 8b：非忙碌态 `simulate_keystrokes("escape")` 关闭弹窗；下载中 Esc 不关闭，恢复后继续后续步骤 |
+
+### 20.2 验证
+
+| 检查 | 结果 |
+|------|------|
+| `cargo test -p watt-toolkit-gpui` | lib **38 passed**；`tests/pages.rs` **5 passed**（含新增 Esc 步骤）；`tests/shell.rs` **2 passed**（新增关闭拦截用例） |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过（仅仓库原有 manifest unused dependency 提示） |
+| `cargo test --workspace --lib` | 全部通过（watt-service 49、watt-core 137、watt-toolkit-gpui 38 等） |
+| 真机验证（隔离数据目录 `%TEMP%\watt-gpui-close-test`，`WATT_GPUI_PAGE=about`，Python ctypes 发 `WM_CLOSE`） | 启动后窗口可见 → `WM_CLOSE` 后进程存活且 `IsWindowVisible=false` → 二次启动 9ms 退出（code 0）且主窗口恢复可见 → 再次 `WM_CLOSE` 后强杀清理；全程未启引擎，`ProxyEnable=0`、hosts 无 `Steam++`、无残留进程，临时目录已清理 |
+| 宿主机基线 | 无残留进程、`ProxyEnable=0`（基线 `127.0.0.1:9000` 不变）、hosts 无 `Steam++` |
+
+### 20.3 后续（M5 剩余，待做）
+
+1. **打包与发布产物**：GPUI 二进制 Windows NSIS 安装器（支持 `/S /UPDATE /R /ARGS` 重启语义）、macOS `.app` + `.tar.gz` 更新包；发布脚本生成 `latest.json` 并调用 minisign 签名；清理 `tauri.conf.json` 中旧 updater 配置。
+2. **升级链路实测**：Tauri 0.6.0 安装版 → GPUI 版真实静默升级，验证证书/设置/IP 池缓存/勾选加速项保留；完成后进入 M6。
+3. 可选项（人工验收）：macOS Gatekeeper 提示区与脚本复制、真实下载/安装重启链路需在 mac 真机与真实发布产物上验证；中文 IME 组字、托盘点击仍属既有待人工确认项；macOS 单实例/关闭隐藏仍为占位（D2：Windows 全量验收）。

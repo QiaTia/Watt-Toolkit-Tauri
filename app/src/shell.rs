@@ -152,6 +152,12 @@ fn locale_options() -> Vec<String> {
 
 impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // 关闭按钮 → 隐藏到托盘（对齐 Tauri `CloseRequested`: prevent_close + hide）：
+        // 引擎继续在后台运行，真正退出只走托盘菜单「退出」（cx.quit）→ main 收尾清理。
+        window.on_window_should_close(cx, |_window, _cx| {
+            !crate::single_instance::intercept_close_request()
+        });
+
         let state = ui_state::current();
         let theme_pref = ThemePref::parse(&state.theme_mode);
         // 先应用主题（含品牌色 + 原生标题栏明暗），Shell 首帧即为正确配色

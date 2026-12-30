@@ -152,3 +152,37 @@ fn shell_landing_navigation_collapse_language_and_theme(cx: &mut TestAppContext)
         assert!(!Theme::global(cx).is_dark());
     });
 }
+
+#[gpui_kit::test]
+fn closing_main_window_is_intercepted_to_hide_in_tray(cx: &mut TestAppContext) {
+    reset_ui_state();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(cx, ThemePref::Auto, None);
+    });
+
+    let mut shell_slot: Option<Entity<Shell>> = None;
+    let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let view = cx.new(|cx| Shell::new(window, cx));
+        shell_slot = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    });
+    let shell = shell_slot.expect("窗口构建回调应被执行");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    draw(&mut cx);
+
+    // 关闭按钮（WM_CLOSE）→ 拦截并隐藏到托盘（对齐 Tauri `CloseRequested`），
+    // 窗口保持可绘制、进程/引擎继续存活；真正退出走托盘菜单「退出」。
+    assert!(
+        !cx.simulate_close(),
+        "关闭主窗口应被拦截（隐藏到托盘），不应真正关闭"
+    );
+    draw(&mut cx);
+    assert_eq!(
+        shell.read_with(&cx, |s, _| s.active_page()),
+        Page::Accelerator,
+        "拦截关闭后外壳仍存活"
+    );
+
+    ui_state::reset_for_tests(UiState::default());
+}

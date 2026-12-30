@@ -10,8 +10,8 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, relative, App, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, Subscription,
-    Window,
+    actions, div, px, relative, App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight,
+    Hsla, KeyBinding, Subscription, Window,
 };
 
 use super::about::RELEASE_PAGE_URL;
@@ -19,15 +19,40 @@ use super::{format_bytes, format_datetime};
 use crate::update::{DownloadProgress, UpdateStatus, UpdateStore};
 use watt_service::update::UpdateInfoDto;
 
+actions!([DismissUpdateModal]);
+
+/// 弹窗遮罩层的键盘上下文：Esc 只在本弹窗聚焦时生效，不干扰其它对话框/输入框
+const MODAL_CONTEXT: &str = "watt-update-modal";
+
 pub struct UpdateModal {
     store: Entity<UpdateStore>,
+    /// 遮罩层焦点（打开时接管；Esc 依赖焦点所在的 key context 命中 `DismissUpdateModal`）
+    focus: FocusHandle,
+    /// 本次打开是否已把焦点交给遮罩层
+    focused_on_open: bool,
     _sub: Subscription,
 }
 
 impl UpdateModal {
     pub fn new(store: Entity<UpdateStore>, cx: &mut Context<Self>) -> Self {
-        let sub = cx.observe(&store, |_, _, cx| cx.notify());
-        Self { store, _sub: sub }
+        // 对齐 Vue `UpdateModal`：非忙碌态按 Esc 可关闭（忙碌态由 on_action 内拦截）
+        cx.bind_keys([KeyBinding::new(
+            "escape",
+            DismissUpdateModal,
+            Some(MODAL_CONTEXT),
+        )]);
+        let sub = cx.observe(&store, |this, store, cx| {
+            if !store.read(cx).modal_open() {
+                this.focused_on_open = false;
+            }
+            cx.notify();
+        });
+        Self {
+            store,
+            focus: cx.focus_handle(),
+            focused_on_open: false,
+            _sub: sub,
+        }
     }
 
     fn trigger_install(&mut self, cx: &mut Context<Self>) {
@@ -374,7 +399,7 @@ fn version_row(info: &UpdateInfoDto, cx: &App) -> Div {
 }
 
 impl Render for UpdateModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (modal_open, info, status, busy, error, progress, gatekeeper, script, copied) = {
             let store = self.store.read(cx);
             (
@@ -390,7 +415,16 @@ impl Render for UpdateModal {
             )
         };
         if !modal_open {
+            self.focused_on_open = false;
             return div().into_any_element();
+        }
+        // 打开后的第一帧把焦点交给遮罩层：Esc 经 `key_context` 命中 `DismissUpdateModal`
+        if !self.focused_on_open {
+            self.focused_on_open = true;
+            let focus = self.focus.clone();
+            cx.defer_in(window, move |_this, window, cx| {
+                focus.focus(window, cx);
+            });
         }
 
         let muted = cx.theme().muted_foreground;
@@ -486,8 +520,20 @@ impl Render for UpdateModal {
             .child(body)
             .child(footer);
 
+        let focus = self.focus.clone();
+        let store = self.store.clone();
         div()
             .id("update-modal-layer")
+            .track_focus(&focus)
+            .key_context(MODAL_CONTEXT)
+            .on_action(move |_: &DismissUpdateModal, _window, cx| {
+                store.update(cx, |store, cx| {
+                    // 下载/安装中按 Esc 不关闭（与遮罩点击、X 按钮一致）
+                    if !store.is_busy() {
+                        store.close_modal(cx);
+                    }
+                });
+            })
             .absolute()
             .top_0()
             .left_0()
