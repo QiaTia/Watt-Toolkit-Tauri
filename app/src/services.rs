@@ -127,6 +127,11 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
         .expect("services::init 必须在访问 runtime() 之前调用")
 }
 
+/// 可空版本：未初始化（无头测试等）返回 None，调用方可回退同步执行
+pub fn try_runtime() -> Option<&'static tokio::runtime::Runtime> {
+    RUNTIME.get()
+}
+
 /// 引擎当前是否运行（托盘/面板状态展示用）
 pub fn is_engine_running() -> bool {
     ENGINE_RUNNING.load(Ordering::SeqCst)

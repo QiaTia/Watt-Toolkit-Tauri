@@ -502,7 +502,15 @@ impl UpdateStore {
 
     fn write_last_check(&self) {
         let now = now_ms();
-        crate::ui_state::update(|s| s.update_last_check_ms = now);
+        // 落盘（读-改-写 UiState.json + rename）放到阻塞线程池，避免在 UI 帧回调里同步写盘
+        match crate::services::try_runtime() {
+            Some(rt) => {
+                rt.spawn_blocking(move || {
+                    crate::ui_state::update(|s| s.update_last_check_ms = now);
+                });
+            }
+            None => crate::ui_state::update(|s| s.update_last_check_ms = now),
+        }
     }
 
     fn push_toast(&mut self, kind: UpdateToastKind, message: String) {

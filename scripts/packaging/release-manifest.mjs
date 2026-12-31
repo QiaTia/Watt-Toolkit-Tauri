@@ -95,10 +95,12 @@ try {
 
     const file = basename(filePath);
     const trusted = `timestamp:${timestamp}\tfile:${file}\tversion:${version}`;
-    execFileSync(minisign, ['-Sm', filePath, '-s', keyFile, '-t', trusted], {
+    const sigPath = `${filePath}.sig`;
+    // minisign CLI 默认输出 `<file>.minisig`，这里显式 `-x` 固定为 `<file>.sig`；
+    // `-W` 要求私钥未加密：CI 无交互终端，加密私钥会卡在口令输入，让它快速失败。
+    execFileSync(minisign, ['-Sm', filePath, '-x', sigPath, '-s', keyFile, '-W', '-t', trusted], {
       stdio: 'inherit',
     });
-    const sigPath = `${filePath}.sig`;
     if (!existsSync(sigPath)) throw new Error(`minisign 未生成签名: ${sigPath}`);
     const signature = readFileSync(sigPath, 'utf8').trim();
     const entry = {

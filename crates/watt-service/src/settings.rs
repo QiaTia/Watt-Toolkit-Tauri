@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 use std::time::Instant;
-use watt_config::ProxySettings;
+use watt_config::{ProxyMode, ProxySettings};
 use watt_dns::DnsResolver;
 
 use crate::state::AppServices;
@@ -16,13 +16,43 @@ impl AppServices {
         watt_config::settings::load_proxy_settings_in(&self.settings_dir()).map_err(|e| e.to_string())
     }
 
-    /// 保存代理设置
-    pub async fn settings_save_proxy(&self, settings: ProxySettings) -> Result<(), String> {
+    /// 保存代理设置（返回落盘后的最终设置）。
+    ///
+    /// 勾选集合（`enabled_accelerate_ids*`）由加速页经 `accelerate_set_enabled` 单独维护，
+    /// 不属于设置页表单字段：这里以磁盘最新值为准合并，避免设置页持有的旧快照
+    /// 在保存时把加速页刚改过的勾选回滚为旧集合。
+    pub async fn settings_save_proxy(
+        &self,
+        mut settings: ProxySettings,
+    ) -> Result<ProxySettings, String> {
         // 与 accelerate_set_enabled 串行：两者都是 ProxySettings.json 的读-改-写，
         // 并发保存会以后写者为准，可能丢掉刚保存的另一半配置。
         let _guard = self.settings_lock.lock().await;
-        watt_config::settings::save_proxy_settings_in(&self.settings_dir(), &settings)
-            .map_err(|e| e.to_string())
+        let dir = self.settings_dir();
+        let existing =
+            watt_config::settings::load_proxy_settings_in(&dir).unwrap_or_default();
+        settings.enabled_accelerate_ids = existing.enabled_accelerate_ids;
+        settings.enabled_accelerate_ids_initialized =
+            existing.enabled_accelerate_ids_initialized;
+        watt_config::settings::save_proxy_settings_in(&dir, &settings).map_err(|e| e.to_string())?;
+        Ok(settings)
+    }
+
+    /// 只更新代理模式并落盘（加速页切换模式专用）。
+    ///
+    /// 不做整对象覆盖：加速页持有的其余字段可能是启动时的旧快照，
+    /// 若整份写回会把设置页刚保存的端口 / DNS / 二级代理等修改静默回退。
+    pub async fn settings_set_proxy_mode(
+        &self,
+        mode: ProxyMode,
+    ) -> Result<ProxySettings, String> {
+        let _guard = self.settings_lock.lock().await;
+        let dir = self.settings_dir();
+        let mut settings =
+            watt_config::settings::load_proxy_settings_in(&dir).map_err(|e| e.to_string())?;
+        settings.proxy_mode = mode;
+        watt_config::settings::save_proxy_settings_in(&dir, &settings).map_err(|e| e.to_string())?;
+        Ok(settings)
     }
 }
 
@@ -122,5 +152,64 @@ mod tests {
         assert!(!r.ips.is_empty());
         assert_eq!(r.host, "example.com");
         assert!(r.endpoint.starts_with("https://"));
+    }
+
+    /// 设置页整对象保存不得回滚加速页维护的勾选集合；加速页模式补丁不得覆盖设置页字段
+    #[tokio::test]
+    async fn save_proxy_merges_enabled_ids_and_mode_patch_is_field_scoped() {
+        use crate::events::EventBus;
+        use crate::migrate::MigrationReport;
+        use std::sync::Arc;
+        use watt_cert::ca::CaCertificate;
+        use watt_core::engine::ProxyEngine;
+
+        let dir = std::env::temp_dir().join(format!(
+            "watt-settings-merge-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Settings")).unwrap();
+        let services = Arc::new(AppServices {
+            engine: tokio::sync::Mutex::new(ProxyEngine::new()),
+            ca: tokio::sync::RwLock::new(Arc::new(CaCertificate::generate().unwrap())),
+            settings_lock: tokio::sync::Mutex::new(()),
+            cert_lock: tokio::sync::Mutex::new(()),
+            data_dir: dir.clone(),
+            migration: MigrationReport::default(),
+            events: EventBus::new(),
+        });
+
+        // 加速页写入勾选集合
+        services
+            .accelerate_set_enabled(vec!["a".into(), "b".into()])
+            .await
+            .unwrap();
+
+        // 设置页用「勾选为空」的旧快照整对象保存，改了端口与模式
+        let draft = ProxySettings {
+            system_proxy_port: 8888,
+            proxy_mode: ProxyMode::Pac,
+            ..ProxySettings::default()
+        };
+        let merged = services.settings_save_proxy(draft).await.unwrap();
+        assert_eq!(merged.system_proxy_port, 8888);
+        assert_eq!(merged.enabled_accelerate_ids, vec!["a", "b"]);
+        assert!(merged.enabled_accelerate_ids_initialized);
+
+        // 加速页切换模式只补丁 proxy_mode，不回滚设置页的端口
+        let patched = services
+            .settings_set_proxy_mode(ProxyMode::System)
+            .await
+            .unwrap();
+        assert_eq!(patched.proxy_mode, ProxyMode::System);
+        assert_eq!(patched.system_proxy_port, 8888);
+        assert_eq!(patched.enabled_accelerate_ids, vec!["a", "b"]);
+        let disk =
+            watt_config::settings::load_proxy_settings_in(&services.settings_dir()).unwrap();
+        assert_eq!(disk.proxy_mode, ProxyMode::System);
+        assert_eq!(disk.system_proxy_port, 8888);
+        assert_eq!(disk.enabled_accelerate_ids, vec!["a", "b"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

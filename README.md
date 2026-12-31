@@ -39,7 +39,7 @@ Watt Toolkit 是基于 **Rust + GPUI** 的原生桌面端网络加速工具，�
 
 ## 运行要求
 
-- Rust stable（CI 锁定 `1.96.0`）
+- Rust **nightly**（CI/Release 锁定 `nightly`：`gpui 0.3.0` 使用尚未稳定的 `std::mem::DropGuard`，stable 1.96/1.97 均无法编译）
 - Windows：MSVC / Visual Studio Build Tools、Windows SDK；打包还需 NSIS（`makensis`）
 - macOS：Xcode Command Line Tools
 

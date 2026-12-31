@@ -325,6 +325,8 @@ pub struct SettingsPage {
     // 代理设置（草稿，顶栏保存）
     settings: ProxySettings,
     settings_loaded: bool,
+    /// 最近一次与磁盘同步的代理设置快照：用于判断草稿是否有未保存修改
+    disk_snapshot: ProxySettings,
     saving: bool,
     engine_running: bool,
 
@@ -440,8 +442,9 @@ impl SettingsPage {
         });
 
         let mut this = Self {
-            settings: default_settings,
+            settings: default_settings.clone(),
             settings_loaded: false,
+            disk_snapshot: default_settings,
             saving: false,
             engine_running: false,
             theme_pref,
@@ -689,7 +692,9 @@ impl SettingsPage {
             let _ = this.update(cx, |this, cx| {
                 match settings {
                     Ok(s) => {
-                        this.settings = normalize_loaded_settings(s);
+                        let s = normalize_loaded_settings(s);
+                        this.disk_snapshot = s.clone();
+                        this.settings = s;
                         this.settings_loaded = true;
                     }
                     Err(e) => tracing::warn!("读取代理设置失败: {e}"),
@@ -881,11 +886,17 @@ impl SettingsPage {
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
                 match res {
-                    Some(Ok(())) => this.push_toast(
-                        ToastKind::Success,
-                        crate::i18n::t("common.saved"),
-                        cx,
-                    ),
+                    Some(Ok(merged)) => {
+                        // 落盘结果是合并了勾选集合后的最终值，回填内存并刷新快照
+                        let merged = normalize_loaded_settings(merged);
+                        this.settings = merged.clone();
+                        this.disk_snapshot = merged;
+                        this.push_toast(
+                            ToastKind::Success,
+                            crate::i18n::t("common.saved"),
+                            cx,
+                        );
+                    }
                     Some(Err(e)) => {
                         tracing::warn!("保存代理设置失败: {e}");
                         this.push_toast(
@@ -901,6 +912,36 @@ impl SettingsPage {
                     ),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 切换到本页时从磁盘重新读取设置。
+    ///
+    /// 仅当草稿没有未保存修改时才覆盖，避免丢掉用户正在编辑的内容；
+    /// 刷新草稿可拿到其它页面（加速页勾选 / 模式补丁）刚写入磁盘的最新值。
+    pub fn reload_settings(&mut self, cx: &mut Context<Self>) {
+        if self.saving || !self.settings_loaded || self.settings != self.disk_snapshot {
+            return;
+        }
+        let Some(services) = crate::services::try_services() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let res = service_call(async move { services.settings_get_proxy().await }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(Ok(s)) = res {
+                    // 读盘期间用户可能已开始编辑或正在保存：此时保留草稿
+                    if this.saving || this.settings != this.disk_snapshot {
+                        return;
+                    }
+                    let s = normalize_loaded_settings(s);
+                    this.settings = s.clone();
+                    this.disk_snapshot = s;
+                    this.sync_controls = true;
+                    cx.notify();
+                }
             });
         })
         .detach();

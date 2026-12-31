@@ -85,7 +85,8 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.96.0
+          # gpui 0.3.0 依赖未稳定的 std::mem::DropGuard，stable 无法编译（见 ci.yml 说明）
+          toolchain: nightly
           targets: ${{ matrix.rust_target }}
 
       - name: Rust cache
@@ -200,7 +201,8 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.96.0
+          # gpui 0.3.0 依赖未稳定的 std::mem::DropGuard，stable 无法编译（见 ci.yml 说明）
+          toolchain: nightly
           targets: ${{ matrix.rust_target }}
 
       - name: Rust cache

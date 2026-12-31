@@ -23,8 +23,9 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          # pin 到与本地一致的固定版本，避免 stable 升级引入新 lint 反复炸 -D warnings
-          toolchain: 1.96.0
+          # gpui 0.3.0 使用未稳定的 std::mem::DropGuard（stable 1.96/1.97 均报 E0658），
+          # 必须使用 nightly 编译；clippy 随 nightly 组件安装。
+          toolchain: nightly
           components: clippy
 
       - name: Rust cache
@@ -60,7 +61,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.96.0
+          toolchain: nightly
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2

@@ -320,6 +320,10 @@ pub struct AcceleratorPage {
     // 设置
     settings: ProxySettings,
     settings_loaded: bool,
+    /// 勾选集合持久化的待写值（单任务按最新值串行落盘，避免并发乱序覆盖）
+    enabled_persist_pending: Option<Vec<String>>,
+    /// 勾选集合持久化 drain 任务是否在途
+    enabled_persist_running: bool,
 
     // 目录与勾选
     catalog: Option<AccelerateCatalog>,
@@ -360,6 +364,8 @@ impl AcceleratorPage {
             operating: false,
             settings: ProxySettings::default(),
             settings_loaded: false,
+            enabled_persist_pending: None,
+            enabled_persist_running: false,
             catalog: None,
             source: None,
             loading: false,
@@ -635,32 +641,49 @@ impl AcceleratorPage {
             return;
         }
         self.settings.proxy_mode = mode;
-        self.save_settings(cx);
         cx.notify();
-    }
-
-    fn save_settings(&mut self, cx: &mut Context<Self>) {
-        if !self.settings_loaded {
-            return;
-        }
+        // 只补丁 proxy_mode 字段：加速页持有的其余字段可能是旧快照，
+        // 整对象写回会把设置页刚保存的端口 / DNS / 二级代理等修改静默回退。
         let Some(services) = crate::services::try_services() else {
             return;
         };
-        let settings = self.settings.clone();
         cx.spawn(async move |this, cx| {
-            let res = service_call({
-                let s = services.clone();
-                async move { s.settings_save_proxy(settings).await }
-            })
-            .await;
-            if let Some(Err(e)) = res {
-                tracing::warn!("保存代理设置失败: {e}");
+            let res = service_call(async move { services.settings_set_proxy_mode(mode).await }).await;
+            match res {
+                Some(Ok(latest)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.settings = normalize_loaded_settings(latest);
+                        cx.notify();
+                    });
+                }
+                Some(Err(e)) => {
+                    tracing::warn!("保存代理模式失败: {e}");
+                    let _ = this.update(cx, |this, cx| {
+                        this.queue_toast(
+                            ToastKind::Error,
+                            crate::i18n::t("common.saveFailed"),
+                            cx,
+                        );
+                    });
+                }
+                None => {}
+            }
+        })
+        .detach();
+    }
+
+    /// 重新从磁盘读取代理设置（切换到本页时由外壳调用，避免用旧快照启动引擎）
+    pub fn reload_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(services) = crate::services::try_services() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let res = service_call(async move { services.settings_get_proxy().await }).await;
+            if let Some(Ok(s)) = res {
                 let _ = this.update(cx, |this, cx| {
-                    this.queue_toast(
-                        ToastKind::Error,
-                        crate::i18n::t("common.saveFailed"),
-                        cx,
-                    );
+                    this.settings = normalize_loaded_settings(s);
+                    this.settings_loaded = true;
+                    cx.notify();
                 });
             }
         })
@@ -718,41 +741,53 @@ impl AcceleratorPage {
         let Some(services) = crate::services::try_services() else {
             return;
         };
-        let s = &self.settings;
-        let params = EngineStartParams {
-            mode: s.proxy_mode,
-            listen_ip: None,
-            https_port: None,
-            http_port: s.enable_http_proxy_to_https.then_some(80u16),
-            forward_proxy_port: Some(s.system_proxy_port),
-            socks5_port: s.socks5_proxy_enable.then_some(s.socks5_proxy_port),
-            enable_http_to_https: s.enable_http_proxy_to_https,
-            two_level_agent: s.two_level_agent.clone(),
-            dns: s.dns.clone(),
-            server_side_proxy_token: None,
-            rules: Vec::new(),
-            probe_cache_persist: false,
-            probe_top_k: None,
-            terminal_proxy_enable: s.terminal_proxy_enable,
-        };
         let mut ids: Vec<String> = self.checked.iter().cloned().collect();
         ids.sort();
+        // 页面缓存仅作磁盘读取失败时的兜底；正常情况下以磁盘最新设置为准，
+        // 避免设置页保存后本页仍用启动时的旧端口 / DNS / 模式启动引擎。
+        let fallback = self.settings.clone();
 
         self.operating = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = service_call(async move {
-                let mut params = params;
+                let latest = match services.settings_get_proxy().await {
+                    Ok(s) => normalize_loaded_settings(s),
+                    Err(e) => {
+                        tracing::warn!("读取代理设置失败，回退页面缓存: {e}");
+                        fallback.clone()
+                    }
+                };
+                let mut params = EngineStartParams {
+                    mode: latest.proxy_mode,
+                    listen_ip: None,
+                    https_port: None,
+                    http_port: latest.enable_http_proxy_to_https.then_some(80u16),
+                    forward_proxy_port: Some(latest.system_proxy_port),
+                    socks5_port: latest.socks5_proxy_enable.then_some(latest.socks5_proxy_port),
+                    enable_http_to_https: latest.enable_http_proxy_to_https,
+                    two_level_agent: latest.two_level_agent.clone(),
+                    dns: latest.dns.clone(),
+                    server_side_proxy_token: None,
+                    rules: Vec::new(),
+                    probe_cache_persist: false,
+                    probe_top_k: None,
+                    terminal_proxy_enable: latest.terminal_proxy_enable,
+                };
                 if !ids.is_empty() {
                     params.rules = services.accelerate_get_rules(ids).await?;
                 }
-                services.engine_start(params).await
+                let state = services.engine_start(params).await?;
+                Ok::<(ProxySettings, EngineStateDto), String>((latest, state))
             })
             .await;
             let _ = this.update(cx, |this, cx| {
                 this.operating = false;
                 match res {
-                    Some(Ok(state)) => this.apply_state(state, cx),
+                    Some(Ok((latest, state))) => {
+                        this.settings = latest;
+                        this.apply_state(state, cx);
+                    }
                     Some(Err(e)) => this.apply_state(
                         EngineStateDto::Error {
                             message: e,
@@ -1182,14 +1217,39 @@ impl AcceleratorPage {
         let Some(services) = crate::services::try_services() else {
             return;
         };
-        cx.spawn(async move |_this, _cx| {
-            let res = service_call({
-                let s = services.clone();
-                async move { s.accelerate_set_enabled(ids).await }
-            })
-            .await;
-            if let Some(Err(e)) = res {
-                tracing::warn!("勾选状态保存失败: {e}");
+        // 单任务按「最新值」串行落盘：连续快速勾选只保留最后一次待写值，
+        // 避免多个异步任务乱序抢锁导致旧集合最后落盘（界面与磁盘不一致）。
+        self.enabled_persist_pending = Some(ids);
+        if self.enabled_persist_running {
+            return;
+        }
+        self.enabled_persist_running = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                // 取最新待写值；无待写值时在同一闭包里清除 running 标记，避免丢唤醒
+                let next = this.update(cx, |this, _| {
+                    match this.enabled_persist_pending.take() {
+                        Some(ids) => Some(ids),
+                        None => {
+                            this.enabled_persist_running = false;
+                            None
+                        }
+                    }
+                });
+                let Ok(Some(ids)) = next else {
+                    break;
+                };
+                let res = service_call({
+                    let s = services.clone();
+                    async move { s.accelerate_set_enabled(ids).await }
+                })
+                .await;
+                match res {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => tracing::warn!("勾选状态保存失败: {e}"),
+                    // 服务不可用时继续下一轮，下一轮无待写值会清除 running 标记
+                    None => tracing::warn!("勾选状态保存失败: 服务未初始化"),
+                }
             }
         })
         .detach();

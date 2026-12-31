@@ -94,7 +94,7 @@ impl ExternalProxyType {
 }
 
 /// 二级代理（上游代理链）设置
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TwoLevelAgentSettings {
     #[serde(default)]
     pub enable: bool,
@@ -124,7 +124,7 @@ impl TwoLevelAgentSettings {
 }
 
 /// DNS 设置
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DnsSettings {
     /// 启动前 DNS 检查/竞速
     #[serde(default)]
@@ -150,7 +150,7 @@ pub struct DnsSettings {
 }
 
 /// 顶层代理设置（持久化 JSON）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProxySettings {
     #[serde(default)]
     pub proxy_mode: ProxyMode,

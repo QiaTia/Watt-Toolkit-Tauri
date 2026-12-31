@@ -336,5 +336,11 @@
   "shell": {
     "nav": "导航",
     "placeholder": "该页面将在 M4 阶段迁移，当前为 M3 外壳占位。"
+  },
+  "tray": {
+    "toggleStart": "网络加速 - 启动",
+    "toggleStop": "网络加速 - 停止",
+    "open": "打开主面板",
+    "quit": "退出"
   }
 }

@@ -375,7 +375,8 @@ fn accelerator_page_renders_and_interacts(cx: &mut TestAppContext) {
     assert!(ui_state::current()
         .accel_active_groups
         .unwrap_or_default()
-        .contains(&"steam".to_string()));
+        .iter()
+        .any(|id| id == "steam"));
 
     /* 5. 检索过滤：命中分组自动展开；清空检索恢复检索前展开态 */
     cx.update(|_window, cx| {

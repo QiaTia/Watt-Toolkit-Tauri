@@ -421,7 +421,29 @@ impl Shell {
     pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.active != page {
             self.active = page;
+            // 页面实体按需创建并缓存：已存在的设置相关页面在切回时重新读盘同步，
+            // 避免沿用启动时旧快照启动引擎或覆盖另一页面刚保存的配置
+            let existing = match page {
+                Page::Accelerator => self.accelerator_page.is_some(),
+                Page::Settings => self.settings_page.is_some(),
+                _ => false,
+            };
             self.ensure_page(page, window, cx);
+            if existing {
+                match page {
+                    Page::Accelerator => {
+                        if let Some(p) = &self.accelerator_page {
+                            p.update(cx, |p, cx| p.reload_settings(cx));
+                        }
+                    }
+                    Page::Settings => {
+                        if let Some(p) = &self.settings_page {
+                            p.update(cx, |p, cx| p.reload_settings(cx));
+                        }
+                    }
+                    _ => {}
+                }
+            }
             cx.notify();
         }
     }

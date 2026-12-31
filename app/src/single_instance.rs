@@ -24,9 +24,9 @@ mod imp {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, FindWindowW, PostMessageW, RegisterClassW,
-        SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW, WM_APP, WNDCLASSW,
-        WS_EX_TOOLWINDOW, WS_POPUP,
+        AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW,
+        GetWindowThreadProcessId, PostMessageW, RegisterClassW, SetForegroundWindow, ShowWindow,
+        SW_HIDE, SW_RESTORE, SW_SHOW, WM_APP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     /// 隐藏 IPC 窗口类名（跨进程约定，第二实例按类名查找）
@@ -102,6 +102,13 @@ mod imp {
             if hwnd.is_null() {
                 return false;
             }
+            // 前台权限授予已运行实例的进程：SetForegroundWindow 的目标窗口属于另一进程，
+            // 不授权会被 Windows 前台锁拦截（只闪烁任务栏不置前）。
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != 0 {
+                let _ = AllowSetForegroundWindow(pid);
+            }
             PostMessageW(hwnd, WM_SHOW_MAIN, 0, 0) != 0
         }
     }
@@ -112,8 +119,18 @@ mod imp {
         unsafe {
             let handle = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
             if handle.is_null() {
-                // 创建失败不阻塞启动
-                return true;
+                // 无法创建/打开互斥体（典型：已运行实例权限更高导致 ERROR_ACCESS_DENIED）。
+                // 此时无法可靠判断是否已有实例，绝不能继续走 bootstrap：其 cleanup_orphans
+                // 会拆掉运行中实例的 hosts 标记块与系统代理，造成全网黑洞。
+                // 统一按「已有实例」处理：尝试唤起后退出。
+                let err = GetLastError();
+                eprintln!(
+                    "[single-instance] 创建互斥体失败（GetLastError={err}），按已有实例处理并退出"
+                );
+                if !notify_existing_instance() {
+                    focus_main_window();
+                }
+                return false;
             }
             let already_exists = GetLastError() == ERROR_ALREADY_EXISTS;
             let _ = MUTEX.set(handle as usize);

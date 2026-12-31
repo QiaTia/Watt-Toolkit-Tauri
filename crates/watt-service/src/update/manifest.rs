@@ -135,6 +135,8 @@ impl UpdateManifest {
                 .keys()
                 .into_iter()
                 .find_map(|key| platforms.get(&key).cloned())
+                // 静态表缺当前平台键时回退顶层动态 url/signature（自建清单可能混用两者）
+                .or_else(|| self.dynamic.clone())
                 .ok_or_else(|| {
                     format!(
                         "更新清单未包含当前平台（{}）的安装包",
@@ -252,6 +254,27 @@ mod tests {
         assert_eq!(sig, "sig-dyn");
         assert_eq!(manifest.notes(), Some("n"));
         assert_eq!(manifest.date(), Some("2026-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn falls_back_to_dynamic_when_platform_key_missing() {
+        let json = br#"{
+            "version":"0.8.0",
+            "url":"https://example.invalid/dynamic.exe",
+            "signature":"sig-dyn",
+            "platforms":{
+                "linux-x86_64":{"url":"https://example.invalid/linux","signature":"sig-linux"}
+            }
+        }"#;
+        let manifest = UpdateManifest::parse(json).unwrap();
+        let win = TargetSpec {
+            os: "windows",
+            arch: "x86_64",
+            bundle: Some("nsis"),
+        };
+        let (url, sig) = manifest.select_platform(&win).unwrap();
+        assert_eq!(url.as_str(), "https://example.invalid/dynamic.exe");
+        assert_eq!(sig, "sig-dyn");
     }
 
     #[test]

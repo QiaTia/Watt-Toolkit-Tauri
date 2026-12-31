@@ -336,5 +336,11 @@
   "shell": {
     "nav": "Navigation",
     "placeholder": "Cette page sera migrée en M4 ; placeholder de la coque M3."
+  },
+  "tray": {
+    "toggleStart": "Accélération réseau - Démarrer",
+    "toggleStop": "Accélération réseau - Arrêter",
+    "open": "Ouvrir le panneau principal",
+    "quit": "Quitter"
   }
 }

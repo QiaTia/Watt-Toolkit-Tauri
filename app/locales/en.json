@@ -336,5 +336,11 @@
   "shell": {
     "nav": "Navigation",
     "placeholder": "This page will be migrated in M4; placeholder for the M3 shell."
+  },
+  "tray": {
+    "toggleStart": "Network acceleration - Start",
+    "toggleStop": "Network acceleration - Stop",
+    "open": "Open main panel",
+    "quit": "Exit"
   }
 }

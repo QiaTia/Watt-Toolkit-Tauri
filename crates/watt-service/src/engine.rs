@@ -203,7 +203,7 @@ impl AppServices {
             // P2：探测缓存落盘（默认关；开启时路径为 {settings_dir}/probe-cache.json）
             probe_cache_path: params
                 .probe_cache_persist
-                .then(|| watt_config::settings::settings_dir().join("probe-cache.json")),
+                .then(|| self.settings_dir().join("probe-cache.json")),
             probe_cache_persist: params.probe_cache_persist,
             probe_top_k: params.probe_top_k.filter(|k| *k > 0),
             terminal_proxy,
@@ -390,7 +390,12 @@ impl AppServices {
     pub async fn shutdown_engine(&self) {
         let settings = watt_config::settings::load_proxy_settings_in(&self.settings_dir())
             .unwrap_or_default();
-        let port = settings.system_proxy_port;
+        // 与引擎启动时的端口归一保持一致（0 → 默认端口），否则兜底清理匹配不到真实代理地址
+        let port = if settings.system_proxy_port == 0 {
+            watt_config::constants::DEFAULT_HTTP_PROXY_PORT
+        } else {
+            settings.system_proxy_port
+        };
         let listen_ip = settings
             .system_proxy_ip
             .as_deref()

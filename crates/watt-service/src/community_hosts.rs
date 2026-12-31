@@ -66,6 +66,10 @@ impl AppServices {
         form: CommunityHostsForm,
     ) -> Result<CommunityHostsSettings, String> {
         let dir = self.settings_dir();
+        // 与后台 record_fetch_result 的读-改-写互斥，避免互相覆盖
+        let _guard = SETTINGS_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut cfg = watt_config::settings::load_community_hosts_settings_in(&dir)
             .map_err(|e| e.to_string())?;
         cfg.enabled = form.enabled;
@@ -90,6 +94,11 @@ impl AppServices {
 /// 若拿拉取前读到的旧快照整体回写，会把用户的修改静默回滚——表现为「改了设置，
 /// 过几秒自己变回去了」。这里只更新两个由后端维护的字段，其余以磁盘最新值为准。
 fn record_fetch_result(dir: &Path, last_fetch_ms: Option<u64>, last_error: Option<String>) {
+    // 与用户保存设置（community_hosts_save_settings）互斥：拉取耗时数秒，
+    // 期间用户可能保存了新 URL/开关，这里读-改-写必须串行，否则会回滚用户修改。
+    let _guard = SETTINGS_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut cfg = match watt_config::settings::load_community_hosts_settings_in(dir) {
         Ok(c) => c,
         Err(e) => {
@@ -116,6 +125,11 @@ fn record_fetch_result(dir: &Path, last_fetch_ms: Option<u64>, last_error: Optio
 /// 后台侧在**拿到闸门之后**才判到期（见 [`refresh_if_due`]），因此「手动刚拉完、
 /// 后台恰好醒来」这种时序不会再多拉一次。
 static REFRESH_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// CommunityHosts.json 读-改-写互斥：`community_hosts_save_settings`（用户表单保存）
+/// 与后台 `record_fetch_result`（回写 last_fetch_ms / last_error）都会整份回写，
+/// 无锁并发时后者可能把用户刚保存的 URL / 开关 / 间隔回滚为旧值。
+static SETTINGS_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 拉取一次并落盘（手动命令与后台任务共用）。
 ///

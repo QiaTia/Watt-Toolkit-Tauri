@@ -25,12 +25,12 @@ const MENU_QUIT: &str = "watt-quit";
 /// 复用现有应用图标（32×32 PNG）
 const ICON_PNG: &[u8] = include_bytes!("../icons/32x32.png");
 
-fn toggle_label(running: bool) -> &'static str {
-    if running {
-        "网络加速 - 停止"
+fn toggle_label(running: bool) -> String {
+    crate::i18n::t(if running {
+        "tray.toggleStop"
     } else {
-        "网络加速 - 启动"
-    }
+        "tray.toggleStart"
+    })
 }
 
 pub fn init(cx: &mut App) {
@@ -42,8 +42,8 @@ pub fn init(cx: &mut App) {
 fn build(cx: &mut App) -> Result<(), String> {
     let running = crate::services::is_engine_running();
     let toggle = MenuItem::with_id(MENU_TOGGLE, toggle_label(running), true, None);
-    let open = MenuItem::with_id(MENU_OPEN, "打开主面板", true, None);
-    let quit = MenuItem::with_id(MENU_QUIT, "退出", true, None);
+    let open = MenuItem::with_id(MENU_OPEN, crate::i18n::t("tray.open"), true, None);
+    let quit = MenuItem::with_id(MENU_QUIT, crate::i18n::t("tray.quit"), true, None);
     let sep1 = PredefinedMenuItem::separator();
     let sep2 = PredefinedMenuItem::separator();
     let menu = Menu::with_items(&[&toggle, &sep1, &open, &sep2, &quit]).map_err(|e| e.to_string())?;

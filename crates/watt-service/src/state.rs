@@ -66,7 +66,13 @@ impl AppServices {
         let proxy_settings =
             watt_config::settings::load_proxy_settings_in(&data_dir.join("Settings"))
                 .unwrap_or_default();
-        let proxy_port = proxy_settings.system_proxy_port;
+        let proxy_port = if proxy_settings.system_proxy_port == 0 {
+            // 端口 0 在引擎启动时会归一为默认端口；清理/残留判定必须用同一归一值，
+            // 否则 is_own_proxy_addr 匹配不到真实的 127.0.0.1:26501 系统代理残留。
+            watt_config::constants::DEFAULT_HTTP_PROXY_PORT
+        } else {
+            proxy_settings.system_proxy_port
+        };
         let listen_ip = proxy_settings
             .system_proxy_ip
             .as_deref()
