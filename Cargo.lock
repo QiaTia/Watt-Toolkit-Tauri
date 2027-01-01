@@ -9396,6 +9396,7 @@ dependencies = [
  "watt-config",
  "watt-dns",
  "watt-hosts",
+ "watt-privhelper",
  "watt-script",
  "windows-sys 0.60.2",
 ]
@@ -9430,6 +9431,18 @@ version = "1.0.0-gpui.1"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
+ "watt-elevate",
+ "watt-privhelper",
+]
+
+[[package]]
+name = "watt-privhelper"
+version = "1.0.0-gpui.1"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "socket2",
  "watt-elevate",
 ]
 
@@ -9490,6 +9503,7 @@ dependencies = [
  "tracing-subscriber",
  "tray-icon",
  "watt-config",
+ "watt-privhelper",
  "watt-service",
  "windows-sys 0.60.2",
 ]

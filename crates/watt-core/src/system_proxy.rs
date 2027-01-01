@@ -1573,9 +1573,9 @@ mod tests {
     #[test]
     fn test_no_proxy_host_names() {
         let names = no_proxy_host_names();
-        assert!(names.contains(&"10.*".to_string()));
-        assert!(names.contains(&"192.168.*".to_string()));
-        assert!(names.contains(&"api.steampp.net".to_string()));
-        assert!(names.contains(&"172.31.*".to_string()));
+        assert!(names.iter().any(|s| s == "10.*"));
+        assert!(names.iter().any(|s| s == "192.168.*"));
+        assert!(names.iter().any(|s| s == "api.steampp.net"));
+        assert!(names.iter().any(|s| s == "172.31.*"));
     }
 }

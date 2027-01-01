@@ -11,6 +11,13 @@ use gpui_kit::*;
 use watt_toolkit_gpui::{services, shell, single_instance, tray};
 
 fn main() {
+    // macOS 特权 helper 模式（方案 B）：由 osascript 以管理员身份拉起自身（`--watt-helper`），
+    // 只提供白名单操作（代绑特权端口 / 写 /etc/hosts），必须在单实例、服务装配与 GUI 之前分流。
+    #[cfg(target_os = "macos")]
+    if watt_privhelper::helper_mode_requested() {
+        std::process::exit(watt_privhelper::run_helper_from_args());
+    }
+
     // 从已存在的终端启动时附着父控制台（不新建窗口），保留 tracing/eprintln! 输出；
     // 双击快捷方式 / 提权启动时无父控制台，全程静默无黑窗。
     #[cfg(target_os = "windows")]

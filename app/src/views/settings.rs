@@ -219,20 +219,12 @@ fn nullable_from_input(value: &str) -> Option<String> {
     }
 }
 
-/// macOS 上 Hosts 模式不可用（443 特权端口）：就地降级为 PAC（只改内存不改磁盘）
+/// 设置载入归一化入口（保留历史调用点）。
+///
+/// 曾用于「macOS 把 Hosts 降级为 PAC」；现在 macOS Hosts 模式由特权 helper 代绑 443
+/// （方案 B），不再降级，直通返回。
 fn normalize_loaded_settings(settings: ProxySettings) -> ProxySettings {
-    #[cfg(target_os = "macos")]
-    {
-        let mut settings = settings;
-        if settings.proxy_mode == ProxyMode::Hosts {
-            settings.proxy_mode = ProxyMode::Pac;
-        }
-        settings
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        settings
-    }
+    settings
 }
 
 /// 将 PEM 写入指定目录下的 `watt-toolkit-ca.pem`（替代 Vue 的浏览器 Blob 下载）
@@ -842,9 +834,6 @@ impl SettingsPage {
 
     pub fn select_mode(&mut self, mode: ProxyMode, cx: &mut Context<Self>) {
         if self.engine_running {
-            return;
-        }
-        if mode == ProxyMode::Hosts && cfg!(target_os = "macos") {
             return;
         }
         if self.settings.proxy_mode != mode {

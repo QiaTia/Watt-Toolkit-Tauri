@@ -53,6 +53,10 @@ windows-sys = { version = "0.60", features = [
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+# macOS 方案 B：非 root 绑定 443 等特权端口时经特权 helper 代绑（SCM_RIGHTS 传回 fd）
+[target.'cfg(target_os = "macos")'.dependencies]
+watt-privhelper = { workspace = true }
+
 [dev-dependencies]
 tokio-test = "0.4"
 watt-cloud = { workspace = true }

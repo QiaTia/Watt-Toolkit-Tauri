@@ -36,6 +36,10 @@ dirs = "6"
 # 取原生 HWND（Window 实现 raw_window_handle::HasWindowHandle）
 raw-window-handle = "0.6"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# 特权 helper（方案 B）：`--watt-helper` 入口与 socket 配置/退出通知
+watt-privhelper = { workspace = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",

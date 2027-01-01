@@ -33,6 +33,15 @@ pub fn init() -> Result<(), String> {
 
     let data_dir = resolve_data_dir();
     tracing::info!(data_dir = %data_dir.display(), "GPUI 壳启动");
+    // macOS 特权 helper（方案 B）：socket 固定在用户数据目录（helper 会校验目录属主
+    // 且要求非组/其他用户可写，因此这里把数据目录收紧到 0700）；未用到 Hosts 模式时不会拉起 helper。
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::create_dir_all(&data_dir);
+        let _ = std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700));
+        watt_privhelper::configure(data_dir.join("helper.sock"));
+    }
 
     // 界面状态（主题 / 语言 / 侧栏折叠）与 i18n 需在窗口创建前就绪
     let ui_state = crate::ui_state::init(&data_dir);
@@ -173,5 +182,9 @@ pub fn shutdown() {
     runtime.block_on(async {
         services.shutdown_engine().await;
     });
+    // macOS：引擎清理（摘 hosts）完成后通知特权 helper 退出；必须在引擎清理之后，
+    // 否则摘 hosts 的请求会落空。没有 helper 时不会拉起（也不会弹密码框）。
+    #[cfg(target_os = "macos")]
+    watt_privhelper::shutdown_helper();
     tracing::info!("退出清理完成");
 }

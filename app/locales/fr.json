@@ -68,7 +68,7 @@
       "hosts": {
         "label": "Mode Hosts",
         "desc": "Pointe hosts vers le proxy inverse local 443 (le port 443 doit être libre ; écrire hosts peut nécessiter les droits administrateur)",
-        "descMac": "Indisponible sur macOS : le port 443 est privilégié, un processus normal ne peut pas l’écouter. Utilisez le proxy système ou le mode PAC (aucun droit administrateur requis).",
+        "descMac": "La première activation demande une fois le mot de passe administrateur : un assistant privilégié lie le port 443 et met à jour hosts pour vous ; les activations suivantes n'affichent plus de fenêtre.",
         "descWin": "Sur Windows, l’application s’exécute en tant qu’administrateur (une invite UAC au lancement) afin d’écrire et de restaurer le fichier hosts."
       },
       "system": {

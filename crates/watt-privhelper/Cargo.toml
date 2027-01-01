@@ -1,0 +1,16 @@
+[package]
+name = "watt-privhelper"
+version.workspace = true
+edition.workspace = true
+description = "macOS 一次性授权特权助手（方案 B）：代绑特权端口（SCM_RIGHTS 传 fd）与写入 /etc/hosts"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# 仅 macOS 有真实实现；其他平台为空壳（保证 workspace 全平台可编）
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { workspace = true }
+# 仅用于安全地创建带 SO_REUSEADDR 的监听 socket（与 tokio TcpListener::bind 语义一致）
+socket2 = "0.6"
+watt-elevate = { workspace = true }

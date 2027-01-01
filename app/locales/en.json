@@ -68,7 +68,7 @@
       "hosts": {
         "label": "Hosts Mode",
         "desc": "Points hosts at the local 443 reverse proxy (port 443 must be free; writing hosts may require admin rights)",
-        "descMac": "Unavailable on macOS: port 443 is a privileged port, so a normal process cannot listen on it. Use System proxy or PAC mode instead (neither needs admin rights).",
+        "descMac": "The first activation asks for an administrator password once: a privileged helper binds port 443 and updates hosts for you, so later starts and stops no longer prompt.",
         "descWin": "On Windows the app runs as administrator (one UAC prompt at launch) so it can write and restore the hosts file."
       },
       "system": {

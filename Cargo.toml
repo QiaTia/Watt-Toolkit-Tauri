@@ -5,6 +5,7 @@ members = [
     "crates/watt-cert",
     "crates/watt-hosts",
     "crates/watt-elevate",
+    "crates/watt-privhelper",
     "crates/watt-script",
     "crates/watt-dns",
     "crates/watt-config",
@@ -64,6 +65,7 @@ watt-core = { path = "crates/watt-core" }
 watt-cert = { path = "crates/watt-cert" }
 watt-hosts = { path = "crates/watt-hosts" }
 watt-elevate = { path = "crates/watt-elevate" }
+watt-privhelper = { path = "crates/watt-privhelper" }
 watt-script = { path = "crates/watt-script" }
 watt-dns = { path = "crates/watt-dns" }
 watt-config = { path = "crates/watt-config" }

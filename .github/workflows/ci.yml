@@ -74,6 +74,36 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace --lib
 
+  # 发布脚本回归：语法检查 + release-manifest 双签名路径（minisign / 加密私钥经 Tauri CLI）
+  # 真实签名并用 minisign -V 验签，避免到发版时才发现脚本坏掉。
+  packaging:
+    name: Packaging scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: 打包脚本语法检查
+        run: |
+          bash -n scripts/packaging/macos-gpui.sh
+          bash -n scripts/packaging/test-release-manifest.sh
+          node --check scripts/packaging/release-manifest.mjs
+          python3 -m py_compile scripts/packaging/patch-manifest.py
+
+      - name: Install minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
+      - name: Install Tauri CLI
+        run: npm install --no-save --prefix "$RUNNER_TEMP/tauri-cli" @tauri-apps/cli@^2
+
+      - name: Test release-manifest signing
+        env:
+          TAURI_CLI: ${{ runner.temp }}/tauri-cli/node_modules/.bin/tauri
+        run: bash scripts/packaging/test-release-manifest.sh
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest

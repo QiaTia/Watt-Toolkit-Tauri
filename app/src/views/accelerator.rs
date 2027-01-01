@@ -289,20 +289,12 @@ fn source_tag(source: &str) -> Tag {
     }
 }
 
-/// macOS 上 Hosts 模式不可用（443 特权端口）：就地降级为 PAC（对齐 Vue settings store）
+/// 设置载入归一化入口（保留历史调用点）。
+///
+/// 曾用于「macOS 载入时把磁盘残留 Hosts 降级为 Pac」——现在 macOS 的 Hosts 模式
+/// 由一次性授权特权 helper 代绑 443 并写 hosts（方案 B），不再需要降级，直通返回。
 fn normalize_loaded_settings(settings: ProxySettings) -> ProxySettings {
-    #[cfg(target_os = "macos")]
-    {
-        let mut settings = settings;
-        if settings.proxy_mode == ProxyMode::Hosts {
-            settings.proxy_mode = ProxyMode::Pac;
-        }
-        settings
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        settings
-    }
+    settings
 }
 
 /* ===================== 页面 ===================== */
@@ -632,9 +624,6 @@ impl AcceleratorPage {
     /// 切换加速模式（运行中 / macOS Hosts 忽略），并持久化到磁盘
     pub fn select_mode(&mut self, mode: ProxyMode, cx: &mut Context<Self>) {
         if self.running() {
-            return;
-        }
-        if mode == ProxyMode::Hosts && cfg!(target_os = "macos") {
             return;
         }
         if self.settings.proxy_mode == mode {
@@ -1423,8 +1412,7 @@ impl AcceleratorPage {
                     .bg(track)
                     .children(MODES.into_iter().map(|mode| {
                         let label = mode_label(mode);
-                        let disabled = running
-                            || (mode == ProxyMode::Hosts && cfg!(target_os = "macos"));
+                        let disabled = running;
                         Button::new(format!("accel-mode-{}", mode.as_str()))
                             .flex_1()
                             .label(label.clone())

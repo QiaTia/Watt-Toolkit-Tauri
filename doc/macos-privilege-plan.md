@@ -1,6 +1,6 @@
-# macOS 特权模型与接入面方案（A 已落地 / B·C 待实施）
+# macOS 特权模型与接入面方案（A 已落地 / B 已实施待 mac 实机验收 / C 待账号就绪）
 
-> 状态：**A 已实施（v0.5.2）**；B、C 待实施。
+> 状态：**A 已实施（v0.5.2）**；**B（特权 helper）已在 GPUI 版实现**（见 §8，待 mac 实机按 §7 验收）；C 待实施。
 > 本文档回答一个问题：为什么 macOS 上「点一下加速」这么难，以及三条可选的解法各自要付出什么。
 
 ## 1. 结论先行
@@ -191,4 +191,58 @@ grep -A3 "Steam++ Start" /etc/hosts && ls -l /etc/hosts                      # �
 
 # 4. App 退出后 helper 必须消失（不留后门）
 ps aux | grep watt-helper | grep -v grep                                     # 期望无输出
+```
+
+---
+
+## 8. B 实施记录（GPUI 版，2027-01-01）
+
+### 8.1 产出
+
+| 文件 | 职责 |
+|---|---|
+| `crates/watt-privhelper/`（新 crate） | 协议 + 校验（`protocol.rs`，跨平台单测：请求/响应编解码、helper 参数、socket 路径形态、hosts 标记块校验）、fd 传递与对端身份（`fdpass.rs`：`sendmsg`/`recvmsg` + `SCM_RIGHTS`，`getpeereid`；附带 `UnixStream::pair` 单测）、服务端（`server.rs`）、客户端（`client.rs`） |
+| `crates/watt-elevate` | 新增 `spawn_self_as_admin`（`nohup '<exe>' '--watt-helper' <uid> <socket> </dev/null >/dev/null 2>&1 &` 后台启动自身，osascript 授权后立即返回）+ `build_detached_command` 纯函数单测 |
+| `crates/watt-core/src/engine.rs` | `bind_or_fail`：macOS 且 `PermissionDenied` 且端口 <1024 时，经 `spawn_blocking` 向 helper 申请 `Listen`，拿回 fd 转 `tokio::net::TcpListener`（`from_std`） |
+| `crates/watt-core/src/privileged.rs` | 已配置 helper 时 `hosts_mode_block_reason` 返回 `None`（不再前置拦截；helper 失败/取消由 bind 阶段报错） |
+| `crates/watt-hosts/src/lib.rs` | `write_file_elevated` 优先 `write_file_via_helper`（helper 未配置时保留原 osascript 路径）；错误语义与 osascript 一致（取消→`Unauthorized`、失败→回读校验兜底） |
+| `app/src/main.rs` | 入口最前分流：`--watt-helper` → `watt_privhelper::run_helper_from_args()`（不碰单实例/服务/GUI） |
+| `app/src/services.rs` | `init` 配置 socket = `{data_dir}/helper.sock`；`shutdown` 在引擎清理（摘 hosts）**之后**发 `Shutdown`（不会为退出拉起 helper/弹窗） |
+| `crates/watt-config/src/settings.rs`、`app/src/views/{accelerator,settings}.rs` | 移除 macOS 的 Hosts 禁用/降级（默认模式回到 `Hosts`，不再出现「载入时降级 Pac」「选择 Hosts 被忽略」「按钮置灰」）；`accel.modes.hosts.descMac` 五语言文案改为「首次启用需输入一次管理员密码…」 |
+
+### 8.2 协议与安全（与 §3.3 设计的差异）
+
+- **请求集**：`Ping` / `Listen { ip, port }` / `HostsWrite { content }` / `FlushDns` / `Shutdown`。原设计的 `HostsRemove` 由「`HostsWrite` 传入还原后的干净 hosts」覆盖，减少一处语义分叉。
+- **`Listen` 仅允许回环地址**（`127.0.0.1` / `::1`），拒绝其他 `ip` 参数；socket 用 `SO_REUSEADDR`（与 tokio `TcpListener::bind` 语义一致，重启不被 TIME_WAIT 卡住）。
+- **`HostsWrite` 校验**（客户端与服务端共用 `validate_hosts_content`，客户端先验以便非法内容不触发提权）：≤50MB、无 NUL、且必须是 ①恰好一组 `# Steam++ Start` → `# Steam++ End`（安装态）或 ②不含任何 `# Steam++` 标记（还原态）；拒绝半截标记/重复标记/乱序。
+- **socket 校验**：文件名固定 `helper.sock` 且不得含 `..`；父目录必须存在、属主 == 启动参数 `uid`、组/其他用户不可写（`mode & 0o022 == 0`）；已有同名 socket 先清理，非 socket 文件拒绝覆盖；socket `0600` 并 `chown` 给调用 `uid`；helper 启动即 `umask(077)`。
+- **连接与生命周期**：App 持有单条持久连接（`Mutex` 串行化），**只接受该 uid 的连接**（`getpeereid`）；连接上出现过活跃请求（`Listen` / `HostsWrite` 等非 `Ping` 请求）后若读到 EOF 视为 App 崩溃 → helper 退出；零请求 / 仅 `Ping` 的探活连接关闭不会误杀 helper。`Shutdown` 回复后退出。
+- **拉起**：App 侧发现 socket `NotFound` / `ConnectionRefused` 时经 `watt_elevate::spawn_self_as_admin` 提权拉起（**每次 App 生命周期最多一次密码框**；以 root 启动时直接 `Command::spawn`），随后 15s 内每 100ms 尝试连接；用户取消 → `PrivHelperError::Cancelled` → 引擎报错，不写 hosts。
+- **日志**：helper 在同目录写 `helper.log`（0644，只记操作/错误，不落 hosts 正文），便于实机排查。
+
+### 8.3 验证
+
+| 检查 | 结果 |
+|---|---|
+| `cargo check -p watt-privhelper -p watt-elevate -p watt-hosts --target aarch64-apple-darwin`（Windows 上显式指定 rustup stable 的 rustc） | **通过**（这三个 crate 的 macOS 分支真实参与编译） |
+| `cargo test -p watt-privhelper --lib` | 5 passed（协议编解码/参数解析/hosts 校验） |
+| `cargo test --workspace --lib`（Windows） | 全部通过（含 gpui 40、service 51、core 137、hosts 16、elevate 13） |
+| `cargo test -p watt-toolkit-gpui`（无头页面/外壳） | 40 + 5 + 2 passed |
+| `cargo clippy --workspace --all-targets` | 无新增告警（仅 watt-cloud/watt-core 既有测试代码 `.to_string()` 提示） |
+| **无法在本机验证** | `SCM_RIGHTS` 真实传 fd、`osascript` 提权弹窗、`/etc/hosts` root 写入、`getpeereid` 实机、`watt-core`/`app` 的 macOS 分支编译（依赖 ring/SDK，本机无法交叉 check）→ 由 CI `rust-macos` 任务（`cargo check --workspace --all-targets` + lib 测试）与 §7 实机清单兜底 |
+
+### 8.4 mac 实机验收补充
+
+```bash
+# 首次选 Hosts 模式点「开启加速」：应弹一次管理员密码框（提示语含「仅在本次运行期间授权一次」）
+# 1) helper 与 socket
+ls -l ~/Library/Application\ Support/net.steampp.watttoolkit/helper.sock   # 期望 -rw------- 属主为当前用户
+ls -l ~/Library/Application\ Support/net.steampp.watttoolkit/helper.log    # 排查日志
+ps aux | grep watt-toolkit | grep -- --watt-helper | grep -v grep          # 期望 uid=0
+# 2) 443 监听与归属；hosts 与 DNS
+sudo lsof -iTCP:443 -sTCP:LISTEN
+grep -A3 "Steam++ Start" /etc/hosts
+# 3) 运行中重复「停止 → 开启」加速：不应再弹密码框
+# 4) 托盘退出：helper 必须消失（EOF/Shutdown），不残留进程与端口
+# 5) 强杀 App（kill -9）：helper 应因 socket EOF 在 1s 内退出，hosts 残留由下次启动清理
 ```

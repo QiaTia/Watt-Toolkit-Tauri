@@ -21,6 +21,7 @@ Watt Toolkit 是基于 **Rust + GPUI** 的原生桌面端网络加速工具，�
 │   ├── icons/                 # 应用图标（ico / icns / png）
 │   └── build.rs               # Windows 图标与 VERSIONINFO 资源嵌入
 ├── crates/
+│   ├── watt-privhelper/       # macOS 特权 helper（方案 B：代绑特权端口 + 写 /etc/hosts）
 │   ├── watt-service/          # 宿主无关应用服务层（44 个命令体下沉、EventBus、自研 updater）
 │   └── watt-{core,cert,hosts,elevate,script,dns,config,cloud}/  # 8 个业务 crate
 ├── scripts/packaging/         # NSIS / macOS .app / manifest 替换 / latest.json 签名脚本
@@ -35,7 +36,7 @@ Watt Toolkit 是基于 **Rust + GPUI** 的原生桌面端网络加速工具，�
 
 - **界面**：Rust 2021、`gpui-kit ~1.2`（`gpui 0.3.0`）、`rust-i18n`、`tray-icon` + `muda`
 - **网络与加密**：`tokio`、`reqwest`、`rustls`、`hickory-resolver`、`rquickjs`、`minisign-verify`
-- **打包**：Windows NSIS（`makensis`）、macOS `.app.tar.gz`、minisign 签名 `latest.json`
+- **打包**：Windows NSIS（`makensis`）、macOS `.dmg` / `.app.tar.gz`（可选签名 + 公证）、minisign 签名 `latest.json`
 
 ## 运行要求
 
@@ -89,8 +90,8 @@ python scripts/packaging/patch-manifest.py target/release/watt-toolkit-gpui.exe
   /DOUTFILE="Watt.Toolkit_1.0.0-gpui.1_x64-setup.exe" \
   scripts/packaging/windows-gpui.nsi
 
-# 3) macOS：组装 Watt Toolkit.app 与 .app.tar.gz
-APP_BIN=target/release/watt-toolkit-gpui VERSION=1.0.0-gpui.1 ARCH=aarch64 \
+# 3) macOS：组装 Watt Toolkit.app，产出 .dmg + .app.tar.gz
+APP_BIN=target/release/watt-toolkit-gpui VERSION=1.0.0-gpui.1 ARCH=x64 \
   OUT_DIR=dist bash scripts/packaging/macos-gpui.sh
 ```
 
@@ -98,16 +99,25 @@ APP_BIN=target/release/watt-toolkit-gpui VERSION=1.0.0-gpui.1 ARCH=aarch64 \
 
 ## 发行与自动更新
 
-推送 `v*` tag（如 `v1.0.0-gpui.1`）或手动触发 [release.yml](.github/workflows/release.yml) 后，CI 构建 Windows x86_64/arm64 NSIS 与 macOS x86_64/aarch64 `.app.tar.gz`，并用 `TAURI_SIGNING_PRIVATE_KEY` 调用 `scripts/packaging/release-manifest.mjs` 生成带 minisign 签名的 `latest.json` 上传至 GitHub Release。
+推送 `v*` tag（如 `v1.0.0-gpui.1`）或手动触发 [release.yml](.github/workflows/release.yml) 后，流水线依次执行：
 
-- **升级契约兼容**：`latest.json` 同时写 `{target}` 与 `{target}-{bundle}` 键，签名 trusted comment 携带 `version:`；安装器支持 `/S /UPDATE /ARGS` 静默替换（兼容忽略历史 `/R`），因此存量 Tauri 0.6.0 客户端可直接静默升级到 GPUI 版，证书、设置、IP 池与加速项目勾选均保留。
+1. **version-check / ensure-release**：workspace 版本必须等于 tag（手动触发按 workspace 版本建 tag），且 tag 必须指向本次构建提交；创建 GitHub Release。
+2. **build-windows**（x86_64 + arm64）：`cargo build --release` → `patch-manifest.py` 替换 `requireAdministrator` 清单并校验（缺 `requireAdministrator`/`PerMonitorV2` 直接失败）→ `makensis` 生成 `Watt.Toolkit_<ver>_{x64,arm64}-setup.exe` → 上传 Release。
+3. **build-macos**（x86_64 + aarch64）：`cargo build --release` → `macos-gpui.sh` 输出 `Watt.Toolkit_<ver>_{x64,aarch64}.dmg` 与 `_app.tar.gz`，上传 Release。配置 Apple Secrets 时自动导入证书到临时 keychain → `codesign --options runtime --timestamp` → `notarytool --wait` 公证 → `stapler staple`；证书无效或未配置时降级为未签名构建（仅告警）。
+4. **publish-manifest**：下载四份产物，调用 `scripts/packaging/release-manifest.mjs` 逐包签名并生成 `latest.json`，同时写出每个产物旁的 `.sig` 资产（base64 签名，等同清单里的 `signature` 字段）一并上传。
+5. **finalize-release**：核对 Release 资产齐全（2 安装器 + 2 dmg + 2 更新包 + 4 `.sig` + `latest.json`），用 `scripts/packaging/release-notes.md` 生成发布说明正文（含下载表与安装/升级/回退说明）并标记为 Latest。
+
+- **发版前改什么**：编辑 `scripts/packaging/release-notes.md`（同时用于应用内更新弹窗说明与 Release 正文），并把 `Cargo.toml` 的 workspace `version` 改成目标版本后推送 `v<version>` tag。
+- **签名 Secrets**：`TAURI_SIGNING_PRIVATE_KEY`（base64 的 minisign 私钥，与存量 Tauri 0.6.0 同一密钥对）+ 可选 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。无口令时走 minisign CLI，trusted comment 带 `version:` 绑定版本；有口令时走 Tauri CLI `signer sign`（CI 自动安装），签名不带 `version:` 字段，GPUI 验签侧按兼容模式放行。Apple 侧为 `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_SIGNING_IDENTITY` / `KEYCHAIN_PASSWORD` / `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`。
+- **升级契约兼容**：`latest.json` 同时写 `{target}` 与 `{target}-{bundle}` 键；安装器支持 `/S /UPDATE /ARGS` 静默替换（兼容忽略历史 `/R`），因此存量 Tauri 0.6.0 客户端可直接静默升级到 GPUI 版，证书、设置、IP 池与加速项目勾选均保留。
 - **静默升级不自动拉起**：安装器为 `RequestExecutionLevel user`，而主程序清单为 `requireAdministrator`；由安装器自动拉起会弹 UAC 打断后台静默并留下提权进程，因此升级完成后不重启，由用户从快捷方式主动启动（兼容旧版 `/R` 参数将被忽略）。
+- **发布脚本回归**：`bash scripts/packaging/test-release-manifest.sh`（CI `packaging` job 运行）用一次性密钥覆盖「无口令 minisign」与「加密私钥 Tauri CLI」两条签名路径，逐项校验清单键、`.sig` 资产并用 `minisign -V` 真实验签。
 - **回滚**：历史 `v0.6.0` Tauri 安装包仍可从 Releases 下载回退。
 
 ## 平台与性能
 
 - **Windows**：全量功能与真机验收（含静默升级、关闭隐藏到托盘、单实例唤起）。
-- **macOS**：支持构建、`.app` 打包、Gatekeeper 脚本与更新；特权与单实例/隐藏待 mac 真机验收。
+- **macOS**：支持构建、`.app` / `.dmg` 打包、Gatekeeper 脚本与更新；**Hosts 模式已实现**——由一次性管理员授权的特权 helper（`crates/watt-privhelper`，方案 B）代为绑定 443 端口（`SCM_RIGHTS` 传回 listener fd）与写入 `/etc/hosts`，首次启用 Hosts 模式弹一次密码框，之后启停不再弹窗，helper 随 App 退出自动终止；单实例 / 关闭隐藏仍待 mac 真机验收。
 - **体积与静止主界面内存**（Windows x86_64，隔离数据目录，含全部子进程）：Tauri 0.6.0 主程序 25.5 MiB / 安装包 7.47 MiB、约 396 MB Working Set / 268 MB Private（7 进程，含 6 个 WebView2）；GPUI 1.0.0-gpui.1 体积优化后主程序 **17.93 MiB** / 安装包 **6.15 MiB**（代理转发热路径 `watt-core` 保持 `opt-level=3`）、约 59 MB Working Set / 61 MB Private（1 主进程，无 conhost），较 Tauri 基线主程序体积下降 **29.7%**、安装包下降 **17.7%**，常驻内存下降约 **77%–85%**。详细数据与优化明细见规划 §22.3、§24、§25。
 
 ## 文档索引

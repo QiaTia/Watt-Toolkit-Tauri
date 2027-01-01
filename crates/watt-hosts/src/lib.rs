@@ -485,6 +485,11 @@ fn write_file_elevated(path: &std::path::Path, content: &str) -> Result<(), Host
             path.display()
         )));
     }
+    // 方案 B：App 宿主已配置特权 helper socket 时，优先经 helper（root 身份）写入并刷新 DNS，
+    // 一次授权后不再每次弹 osascript 密码框；helper 尚未就绪时由其按需拉起。
+    if watt_privhelper::is_configured() {
+        return write_file_via_helper(path, content);
+    }
     // 临时文件：O_EXCL 创建（create_new），防符号链接/竞争攻击；
     // 文件名只含 PID 与重试序号，无用户可控段
     let tmp = create_exclusive_temp(content)?;
@@ -520,6 +525,29 @@ fn write_file_elevated(path: &std::path::Path, content: &str) -> Result<(), Host
                 ))),
             }
         }
+    }
+}
+
+/// 经特权 helper 写入 hosts（方案 B；[`write_file_elevated`] 的优先分支）。
+///
+/// helper 以 root 原子替换 `/etc/hosts` 并刷新 DNS 缓存；错误语义与 osascript 路径一致：
+/// - 用户取消授权 → [`HostsError::Unauthorized`]（不重试、不再弹第二次）；
+/// - 其他失败 → 回读校验兜底（关键步骤可能已成功、仅刷新/响应环节失败，避免误判回滚
+///   造成「hosts 已摘、监听已停」或反向的黑洞）。
+#[cfg(target_os = "macos")]
+fn write_file_via_helper(path: &std::path::Path, content: &str) -> Result<(), HostsError> {
+    match watt_privhelper::hosts_write(content) {
+        Ok(()) => verify_written(path, content),
+        Err(watt_privhelper::PrivHelperError::Cancelled) => Err(HostsError::Unauthorized),
+        Err(e) => match verify_written(path, content) {
+            Ok(()) => {
+                tracing::warn!("特权 helper 写入 hosts 报错（{e}），但内容已落盘，按成功处理");
+                Ok(())
+            }
+            Err(verify_err) => Err(HostsError::Other(format!(
+                "特权 helper 写入 hosts 失败: {e}；回读校验也未通过: {verify_err}"
+            ))),
+        },
     }
 }
 

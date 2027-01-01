@@ -134,6 +134,42 @@ pub fn run_as_admin_shell(script: &str, prompt: Option<&str>) -> Result<String, 
     }
 }
 
+// —————————————————————— 后台启动自身（特权 helper） ——————————————————————
+
+/// 以管理员权限**后台**启动当前可执行文件（用于拉起一次性授权的特权 helper）。
+///
+/// 与 `run_as_admin*` 的区别：
+/// - 不经过 [`ALLOWED_PROGRAMS`] 白名单（目标固定为当前 exe 自身，不接受调用方传路径）；
+/// - 命令以 `nohup <exe> <args> </dev/null >/dev/null 2>&1 &` 形式后台运行，
+///   osascript 在用户授权后立即返回，不会等待长期存活的子进程退出。
+#[cfg(target_os = "macos")]
+pub fn spawn_self_as_admin(args: &[&str], prompt: Option<&str>) -> Result<(), ElevateError> {
+    let exe = std::env::current_exe()
+        .map_err(|e| ElevateError::Failed(format!("获取当前可执行文件路径失败: {e}")))?;
+    let exe_str = exe.to_string_lossy().into_owned();
+    let cmd = build_detached_command(&exe_str, args);
+    tracing::debug!(%cmd, "osascript 后台拉起特权 helper");
+    run_osascript(&cmd, prompt).map(|_| ())
+}
+
+/// 非 macOS：不支持
+#[cfg(not(target_os = "macos"))]
+pub fn spawn_self_as_admin(args: &[&str], prompt: Option<&str>) -> Result<(), ElevateError> {
+    let _ = (args, prompt);
+    Err(ElevateError::Unsupported)
+}
+
+/// 构建「后台启动自身」的 shell 命令（纯函数便于单测；每个 token 独立转义）。
+///
+/// `do shell script` 会等待标准输出/错误管道关闭，因此必须 `</dev/null >/dev/null 2>&1 &`，
+/// 否则 osascript 会一直阻塞到 helper 退出。
+pub fn build_detached_command(program: &str, args: &[&str]) -> String {
+    format!(
+        "nohup {} </dev/null >/dev/null 2>&1 &",
+        build_shell_command(program, args)
+    )
+}
+
 // —————————————————————— 转义与构建（纯函数，跨平台单测） ——————————————————————
 
 /// POSIX shell 单引号转义：整体包一层单引号，内部 `'` 闭合为 `'\''`。
@@ -370,6 +406,24 @@ mod tests {
         assert!(validate_shell_script("'rm' '-rf' '/").is_err());
         assert!(validate_shell_script("'cp' '/a' '/b' && 'sh' '-c' 'evil'").is_err());
         assert!(validate_shell_script("'security' 'x' | 'tee' '/etc/passwd'").is_err());
+    }
+
+    #[test]
+    fn detached_command_backgrounds_with_redirects() {
+        let cmd = build_detached_command(
+            "/Applications/Watt Toolkit.app/Contents/MacOS/Watt Toolkit",
+            &["--watt-helper", "501", "/Users/a b/Library/Application Support/x/helper.sock"],
+        );
+        assert_eq!(
+            cmd,
+            "nohup '/Applications/Watt Toolkit.app/Contents/MacOS/Watt Toolkit' \
+             '--watt-helper' '501' \
+             '/Users/a b/Library/Application Support/x/helper.sock' \
+             </dev/null >/dev/null 2>&1 &"
+        );
+        // 不会提前把 shell 交给下一个命令；转义后注入字符仍是单 token
+        let quoted = build_detached_command("/exe", &["a; rm -rf /"]);
+        assert!(quoted.contains("'a; rm -rf /'"), "{quoted}");
     }
 
     #[test]

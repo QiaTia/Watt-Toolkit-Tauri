@@ -17,23 +17,13 @@ pub enum ProxyMode {
 }
 
 impl Default for ProxyMode {
-    /// 平台默认模式。
+    /// 平台默认模式：各平台统一为 [`ProxyMode::Hosts`]（与原版 C# 行为一致）。
     ///
-    /// macOS 走 [`ProxyMode::Pac`]：Hosts 模式需要 root，因为监听 443 是特权端口
-    /// （`TcpListener::bind(127.0.0.1, 443)` 非 root 必 EACCES），而 macOS 没有
-    /// Linux 的 `ip_unprivileged_port_start` 之类放开手段。默认 Hosts 会让用户
-    /// 点一下加速就收到端口绑定失败。
-    ///
-    /// 其余平台保持 [`ProxyMode::Hosts`]（与原版 C# 行为一致；Windows 不限制 1024 以下端口）。
+    /// macOS 上 Hosts 模式监听 443 需要特权端口绑定与写 `/etc/hosts`：GPUI 版通过
+    /// 「一次性管理员授权的特权 helper」（方案 B，`watt-privhelper`）代绑端口并写 hosts，
+    /// 首次启用弹一次密码框即可，因此 macOS 默认同样回到 Hosts（不再是降级的 Pac）。
     fn default() -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            Self::Pac
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Self::Hosts
-        }
+        Self::Hosts
     }
 }
 

@@ -1,10 +1,13 @@
 name: Release
 
 # 推送形如 v* 的 tag（例如 v1.0.0-gpui.1）时，构建 GPUI 原生版并发布到 Releases：
-# - Windows：NSIS 安装器（x86_64 / aarch64），沿用 Tauri `/S /UPDATE /R /ARGS` 静默契约
-# - macOS：`.app.tar.gz` 更新包（x86_64 / aarch64），兼容 Tauri/GPUI updater
-# - latest.json + minisign 签名：与存量 Tauri 0.6.0 使用同一私钥，保证静默升级链路不断
-# 也可在 GitHub 网页上手动触发（workflow_dispatch）。
+# - Windows：NSIS 安装器（x86_64 / aarch64），沿用 Tauri `/S /UPDATE /ARGS` 静默升级契约
+# - macOS：`.dmg` 首次安装包 + `.app.tar.gz` 自动更新包（x86_64 / aarch64）；
+#   配置 Apple 证书 Secrets 时自动导入证书 → 代码签名 → notarytool 公证 → staple
+# - latest.json + minisign 签名（与存量 Tauri 0.6.0 同一私钥），并上传每个产物的 `.sig`
+# - finalize-release：校验全部资产齐全后写入发布说明（scripts/packaging/release-notes.md）
+#   并标记为 Latest
+# 也可在 GitHub 网页上手动触发（workflow_dispatch，按 workspace 版本建 tag）。
 # D2：不做 Linux。回退版本可直接下载历史 v0.6.0 的 Tauri 安装包。
 
 on:
@@ -19,8 +22,14 @@ permissions:
 env:
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+# 同一 tag 同时只允许一条发布流水线（重跑排队而非取消，避免半成品 Release）
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   # 版本号一致性门禁：workspace 版本必须与 tag 一致（手动触发时按 workspace 版本建 tag）。
+  # 同时校验 tag 指向本次构建的提交，防止「tag 留在旧提交、代码已是新的」。
   version-check:
     name: Version check
     runs-on: ubuntu-latest
@@ -30,36 +39,74 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # 需要读取 tag 对象核对指向
 
       - name: 校验 workspace 版本与 tag 一致
         id: read
+        shell: bash
         run: |
+          set -euo pipefail
           WS=$(grep -m1 '^version = ' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
-          echo "workspace=$WS ref=$GITHUB_REF"
+          HEAD_SHA=$(git rev-parse HEAD)
+          echo "workspace=$WS ref=$GITHUB_REF head=$HEAD_SHA"
+          if ! [[ "$WS" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "::error::workspace 版本号不是合法 semver：$WS"
+            exit 1
+          fi
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             TAG="${GITHUB_REF_NAME#v}"
             if [ "$WS" != "$TAG" ]; then
               echo "::error::tag 与版本号不一致：workspace=$WS tag=$TAG"
               exit 1
             fi
+            # 用 peel 后的提交比对（兼容附注 tag：GITHUB_SHA 可能是 tag 对象而非提交）
+            if ! TAG_COMMIT=$(git rev-parse -q --verify "${GITHUB_REF_NAME}^{commit}"); then
+              echo "::error::本地缺少 tag 对象：$GITHUB_REF_NAME"
+              exit 1
+            fi
+            if [ "$TAG_COMMIT" != "$HEAD_SHA" ]; then
+              echo "::error::tag $GITHUB_REF_NAME 指向 $TAG_COMMIT，与签出提交 $HEAD_SHA 不一致"
+              exit 1
+            fi
             echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           else
+            # 手动触发：同名 tag 若已存在必须指向当前提交，否则拒绝（避免用旧 tag 发新代码）
+            if git rev-parse -q --verify "refs/tags/v$WS" >/dev/null; then
+              TAG_COMMIT=$(git rev-parse "v$WS^{commit}")
+              if [ "$TAG_COMMIT" != "$HEAD_SHA" ]; then
+                echo "::error::tag v$WS 已存在于 $TAG_COMMIT，与当前提交 $HEAD_SHA 不一致；请改推送 tag 或先删除旧 tag"
+                exit 1
+              fi
+            fi
             echo "tag=v$WS" >> "$GITHUB_OUTPUT"
           fi
           echo "version=$WS" >> "$GITHUB_OUTPUT"
 
-  # 确保 Release 已存在（tag 推送由 release 流程自动创建，手动触发时兜底创建）
+  # 确保 Release 已存在（tag 推送时随 tag 创建；手动触发时按当前提交建 tag）
   ensure-release:
     name: Ensure release
     needs: version-check
     runs-on: ubuntu-latest
     steps:
       - name: Ensure GitHub Release exists
+        shell: bash
         env:
           TAG: ${{ needs.version-check.outputs.tag }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "Watt Toolkit $TAG" --generate-notes
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+              # tag 推送：tag 已存在，直接创建 Release
+              gh release create "$TAG" --title "Watt Toolkit $TAG" --generate-notes
+            else
+              # 手动触发：按当前提交创建 tag + Release
+              gh release create "$TAG" \
+                --title "Watt Toolkit $TAG" \
+                --target "$GITHUB_SHA" \
+                --generate-notes
+            fi
+          fi
 
   build-windows:
     name: Build GPUI (Windows ${{ matrix.arch }})
@@ -119,6 +166,16 @@ jobs:
         run: |
           python scripts/packaging/patch-manifest.py "target/${{ matrix.rust_target }}/release/watt-toolkit-gpui.exe"
 
+      # 门禁：替换后的 RT_MANIFEST 必须含提权声明与 DPI 感知，否则 Hosts 模式会因缺少管理员权限直接不可用
+      - name: Verify Windows manifest
+        shell: pwsh
+        run: |
+          $exe = "target/${{ matrix.rust_target }}/release/watt-toolkit-gpui.exe"
+          $text = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($exe))
+          if (-not $text.Contains("requireAdministrator")) { throw "RT_MANIFEST 缺少 requireAdministrator" }
+          if (-not $text.Contains("PerMonitorV2")) { throw "RT_MANIFEST 缺少 PerMonitorV2" }
+          Write-Host "manifest OK: requireAdministrator + PerMonitorV2"
+
       - name: Build NSIS installer
         shell: pwsh
         run: |
@@ -132,7 +189,9 @@ jobs:
             "/DOUTFILE=$setup" `
             "scripts\packaging\windows-gpui.nsi"
           if ($LASTEXITCODE -ne 0) { throw "makensis 失败" }
-          Get-Item $setup | Select-Object Name, Length
+          $item = Get-Item $setup
+          if ($item.Length -lt 1MB) { throw "安装包体积异常: $($item.Length) 字节" }
+          $item | Select-Object Name, Length
 
       - name: Upload installer to Release
         shell: pwsh
@@ -163,6 +222,7 @@ jobs:
 
       # 与历史 Tauri 发布一致：证书无效或未配置时降级为未签名构建，
       # 仅在证书有效时导出 Apple 变量（空字符串仍会触发 security import 失败）。
+      # 导出的变量由 scripts/packaging/macos-gpui.sh 用于导入临时 keychain、codesign 与公证。
       - name: 检测 macOS 签名证书是否可用
         id: signing
         env:
@@ -195,6 +255,9 @@ jobs:
               echo "APPLE_PASSWORD<<WATT_EOF"; printf '%s\n' "$APPLE_PW"; echo "WATT_EOF"
               echo "APPLE_TEAM_ID<<WATT_EOF"; printf '%s\n' "$TEAM_ID"; echo "WATT_EOF"
             } >> "$GITHUB_ENV"
+            if [ -z "$APPLE_ID" ] || [ -z "$APPLE_PW" ] || [ -z "$TEAM_ID" ]; then
+              echo "::warning::证书有效但缺少 APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID，仅签名不公证。"
+            fi
           fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
 
@@ -213,20 +276,30 @@ jobs:
       - name: Build GPUI binary
         run: cargo build -p watt-toolkit-gpui --release --target ${{ matrix.rust_target }}
 
-      - name: Package .app.tar.gz
+      # 组装 .app →（可选）签名 / 公证 / staple → 产出 .dmg 与 _app.tar.gz 更新包
+      - name: Package .app / .dmg / .app.tar.gz
         env:
           APP_BIN: target/${{ matrix.rust_target }}/release/watt-toolkit-gpui
           ARCH: ${{ matrix.setup_suffix }}
           OUT_DIR: dist
         run: bash scripts/packaging/macos-gpui.sh
 
-      - name: Upload update package to Release
+      - name: Upload macOS packages to Release
+        env:
+          ARCH: ${{ matrix.setup_suffix }}
         run: |
+          set -euo pipefail
           gh release upload "$TAG" \
-            "dist/Watt.Toolkit_${VERSION}_${ARCH}_app.tar.gz" --clobber
+            "dist/Watt.Toolkit_${VERSION}_${ARCH}_app.tar.gz" \
+            "dist/Watt.Toolkit_${VERSION}_${ARCH}.dmg" \
+            --clobber
 
-  # 全部平台产物就绪后，统一用 Tauri 同款 minisign 私钥签名并生成 latest.json。
-  # 这样存量 Tauri 0.6.0 客户端与 GPUI 新客户端都能验签并静默升级。
+  # 全部平台产物就绪后，统一签名并生成 latest.json。
+  # - 用 Tauri 同款 minisign 私钥：存量 Tauri 0.6.0 客户端与 GPUI 新客户端都能验签并静默升级；
+  # - 私钥未设口令时走 minisign CLI（trusted comment 带 version: 绑定版本）；
+  # - 私钥带口令（TAURI_SIGNING_PRIVATE_KEY_PASSWORD 非空）时走 Tauri CLI signer（无 version 字段的
+  #   签名由 GPUI 验签侧兼容：缺省放行，出现则必须与清单一致）；
+  # - 每个产物同时写出 Tauri 兼容的 `<file>.sig`（base64 包裹的 minisign 签名，等同 latest.json 的 signature）。
   publish-manifest:
     name: Publish latest.json (minisign)
     needs: [version-check, build-windows, build-macos]
@@ -235,22 +308,61 @@ jobs:
       VERSION: ${{ needs.version-check.outputs.version }}
       TAG: ${{ needs.version-check.outputs.tag }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Check signing secret
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "::error::缺少 Secrets.TAURI_SIGNING_PRIVATE_KEY（minisign 更新签名私钥），无法生成 latest.json"
+            exit 1
+          fi
+
       - name: Install minisign
         run: sudo apt-get update && sudo apt-get install -y minisign
 
+      # 私钥带口令时 minisign CLI 无法无交互签名，需要 Tauri CLI signer；
+      # 用显式输出判断（env 上下文在步骤 if 中不如 steps.*.outputs 可靠）。
+      - name: Detect encrypted signing key
+        id: signmode
+        shell: bash
+        run: |
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
+            echo "encrypted=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "encrypted=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Tauri CLI (encrypted key)
+        if: steps.signmode.outputs.encrypted == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --prefix "$RUNNER_TEMP/tauri-cli" @tauri-apps/cli@^2
+          echo "TAURI_CLI=$RUNNER_TEMP/tauri-cli/node_modules/.bin/tauri" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/tauri-cli/node_modules/.bin/tauri" --version
+
       - name: Download release artifacts
-        run: gh release download "$TAG" --pattern 'Watt.Toolkit_*' --dir dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --dir dist \
+            --pattern "Watt.Toolkit_${VERSION}_*-setup.exe" \
+            --pattern "Watt.Toolkit_${VERSION}_*_app.tar.gz"
+          ls -la dist
 
       - name: Sign artifacts and generate latest.json
+        shell: bash
         run: |
+          set -euo pipefail
           node scripts/packaging/release-manifest.mjs \
             --version "$VERSION" \
             --url-prefix "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
-            --notes "Watt Toolkit ${TAG}（GPUI 原生版）" \
+            --notes-file scripts/packaging/release-notes.md \
             --out-dir dist \
             --artifact "windows-x86_64=dist/Watt.Toolkit_${VERSION}_x64-setup.exe" \
             --artifact "windows-aarch64=dist/Watt.Toolkit_${VERSION}_arm64-setup.exe" \
@@ -258,5 +370,88 @@ jobs:
             --artifact "darwin-aarch64=dist/Watt.Toolkit_${VERSION}_aarch64_app.tar.gz"
           cat dist/latest.json
 
-      - name: Upload latest.json
-        run: gh release upload "$TAG" dist/latest.json --clobber
+      - name: Upload latest.json and signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" dist/latest.json dist/*.sig --clobber
+
+  # 收尾：核对资产齐全（防止某个矩阵腿失败后仍发出缺包的 Release），写入发布说明并设为 Latest。
+  # 注意保持非 prerelease：官方更新源是 releases/latest/download/latest.json，GitHub 的 latest 会跳过 prerelease。
+  finalize-release:
+    name: Finalize release
+    needs: [version-check, publish-manifest]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify all release assets
+        shell: bash
+        env:
+          VERSION: ${{ needs.version-check.outputs.version }}
+          TAG: ${{ needs.version-check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          missing=0
+          for f in \
+            "Watt.Toolkit_${VERSION}_x64-setup.exe" \
+            "Watt.Toolkit_${VERSION}_arm64-setup.exe" \
+            "Watt.Toolkit_${VERSION}_x64-setup.exe.sig" \
+            "Watt.Toolkit_${VERSION}_arm64-setup.exe.sig" \
+            "Watt.Toolkit_${VERSION}_x64.dmg" \
+            "Watt.Toolkit_${VERSION}_aarch64.dmg" \
+            "Watt.Toolkit_${VERSION}_x64_app.tar.gz" \
+            "Watt.Toolkit_${VERSION}_aarch64_app.tar.gz" \
+            "Watt.Toolkit_${VERSION}_x64_app.tar.gz.sig" \
+            "Watt.Toolkit_${VERSION}_aarch64_app.tar.gz.sig" \
+            "latest.json"; do
+            if ! grep -Fxq "$f" <<<"$ASSETS"; then
+              echo "::error::Release 缺少产物: $f"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          echo "$ASSETS"
+
+      - name: Write release body and mark latest
+        shell: bash
+        env:
+          VERSION: ${{ needs.version-check.outputs.version }}
+          TAG: ${{ needs.version-check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Watt Toolkit ${TAG}"
+            echo
+            cat scripts/packaging/release-notes.md
+            echo
+            echo "### 下载"
+            echo
+            echo "| 平台 | 架构 | 首次安装 | 自动更新包 |"
+            echo "| --- | --- | --- | --- |"
+            printf '| Windows | x86_64 | `Watt.Toolkit_%s_x64-setup.exe` | 同左（NSIS 安装包） |\n' "$VERSION"
+            printf '| Windows | arm64 | `Watt.Toolkit_%s_arm64-setup.exe` | 同左（NSIS 安装包） |\n' "$VERSION"
+            printf '| macOS | Intel (x86_64) | `Watt.Toolkit_%s_x64.dmg` | `Watt.Toolkit_%s_x64_app.tar.gz` |\n' "$VERSION" "$VERSION"
+            printf '| macOS | Apple Silicon (aarch64) | `Watt.Toolkit_%s_aarch64.dmg` | `Watt.Toolkit_%s_aarch64_app.tar.gz` |\n' "$VERSION" "$VERSION"
+          } > release-head.md
+          cat > release-tail.md <<'RELEASE_EOF'
+
+          ### 安装与升级说明
+
+          - **自动更新**：应用内「检查更新」读取本页的 `latest.json`，下载后按 minisign 签名校验；每个产物旁另有同签名的 `.sig` 资产供镜像 / 离线校验。
+          - **Windows 静默升级**：NSIS 安装器按 `/S /UPDATE` 覆盖安装并重建快捷方式，完成后由用户从快捷方式启动。主程序内嵌 `requireAdministrator` 清单（Hosts 模式需写系统 hosts），启动时可能弹出 UAC。
+          - **macOS 首次打开**：未签名 / 未公证的构建会被 Gatekeeper 拦截，请在「访达」中右键应用 → 打开，或使用应用内的 Gatekeeper 指引脚本；`.dmg` 内含 Applications 快捷方式，拖入即可安装。
+          - **数据保留**：升级沿用同一安装位置与数据目录（Windows `%LOCALAPPDATA%\Watt Toolkit` + `%APPDATA%\net.steampp.watttoolkit`；macOS `~/Library/Application Support/net.steampp.watttoolkit`），证书、设置、IP 池缓存与勾选的加速项目均保留。
+          - **回退**：历史 Tauri 0.6.0 安装包仍可在旧 Release 中直接下载。
+          RELEASE_EOF
+          cat release-head.md release-tail.md > release-body.md
+          gh release edit "$TAG" \
+            --title "Watt Toolkit $TAG" \
+            --notes-file release-body.md \
+            --latest \
+            --draft=false \
+            --prerelease=false
+          gh release view "$TAG" --json name,tagName,isLatest,isDraft,isPrerelease,assets \
+            --jq '{name, tagName, isLatest, isDraft, isPrerelease, assets: [.assets[].name]}'

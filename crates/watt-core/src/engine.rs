@@ -397,6 +397,20 @@ impl ProxyEngine {
         match tokio::net::TcpListener::bind((ip, port)).await {
             Ok(listener) => Ok(listener),
             Err(e) => {
+                // macOS 非 root 绑定 <1024 特权端口必 EACCES：改由一次性授权的特权 helper
+                // 代绑并经 SCM_RIGHTS 传回 listener fd（方案 B，见 doc/macos-privilege-plan.md）。
+                // helper 拉起失败/用户取消时直接以 helper 的错误信息报错，不再让用户看裸 EACCES。
+                #[cfg(target_os = "macos")]
+                if e.kind() == std::io::ErrorKind::PermissionDenied && port < 1024 {
+                    match Self::bind_via_privileged_helper(ip, port).await {
+                        Ok(listener) => return Ok(listener),
+                        Err(helper_msg) => {
+                            let err = EngineError::BindPortError(port, helper_msg);
+                            self.set_error(&err);
+                            return Err(err);
+                        }
+                    }
+                }
                 // 此处**不做**接入面回滚：按「先监听后接入」的顺序，绑定失败时
                 // 系统代理 / hosts 都还没被改动过。盲目 set_system_proxy(false)
                 // 会把用户原有的代理关掉（比起绑定失败本身伤害更大）。
@@ -406,6 +420,27 @@ impl ProxyEngine {
                 Err(err)
             }
         }
+    }
+
+    /// macOS 方案 B：向特权 helper 申请绑定回环特权端口，把拿回的 listener fd 转成 tokio listener。
+    ///
+    /// `bind_privileged_listener` 内部可能阻塞等待管理员授权弹窗（首次）与 helper 就绪，
+    /// 因此放在 `spawn_blocking`，不占用 tokio worker。
+    #[cfg(target_os = "macos")]
+    async fn bind_via_privileged_helper(
+        ip: IpAddr,
+        port: u16,
+    ) -> Result<tokio::net::TcpListener, String> {
+        let std_listener =
+            tokio::task::spawn_blocking(move || watt_privhelper::bind_privileged_listener(ip, port))
+                .await
+                .map_err(|e| format!("特权助手绑定任务异常: {e}"))?
+                .map_err(|e| format!("通过特权助手绑定 {ip}:{port} 失败: {e}"))?;
+        std_listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("设置特权 listener 非阻塞失败: {e}"))?;
+        tokio::net::TcpListener::from_std(std_listener)
+            .map_err(|e| format!("接管特权 listener 失败: {e}"))
     }
 
     /// 启动引擎
@@ -420,6 +455,7 @@ impl ProxyEngine {
         // macOS：Hosts 模式需要 root（监听 443 属特权端口，非 root 进程 bind 必 EACCES）。
         // 必须在写 hosts **之前**拦截 —— 否则会先留下「域名指向 127.0.0.1 但 443 无监听」
         // 的黑洞窗口（项目铁律），且用户看到的只是裸 "Permission denied"。
+        // 方案 B：App 装配了特权 helper 时该判定放行，特权端口由 helper 在 bind 阶段代绑。
         if mode == ProxyMode::Hosts {
             let http_port = config
                 .enable_http_to_https

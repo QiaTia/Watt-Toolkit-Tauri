@@ -390,7 +390,8 @@ mod tests {
         assert!(g.items[1]
             .rule
             .match_domain_names
-            .contains(&"translate.googleapis.com".to_string()));
+            .iter()
+            .any(|s| s == "translate.googleapis.com"));
     }
 
     #[test]
@@ -421,7 +422,7 @@ mod tests {
         assert_eq!(rules.len(), 3);
         assert!(rules
             .iter()
-            .any(|r| r.match_domain_names.contains(&"translate.gstatic.com".to_string())));
+            .any(|r| r.match_domain_names.iter().any(|s| s == "translate.gstatic.com")));
     }
 
     #[test]
@@ -465,7 +466,7 @@ mod tests {
         let ip_of = |domain: &str| {
             g.items
                 .iter()
-                .find(|i| i.rule.match_domain_names.contains(&domain.to_string()))
+                .find(|i| i.rule.match_domain_names.iter().any(|s| s == domain))
                 .and_then(|i| i.rule.fields.ip_address.map(|ip| ip.to_string()))
         };
         assert_eq!(ip_of("www.figma.com").as_deref(), Some("18.65.14.118"));
