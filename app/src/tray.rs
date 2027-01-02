@@ -86,6 +86,11 @@ fn build(cx: &mut App) -> Result<(), String> {
                 shown_running = running;
             }
 
+            // 唤起请求排空（macOS：单实例请求文件 / 兜底标志位；Windows 恒无）
+            if crate::single_instance::take_focus_request() {
+                let _ = cx.update(crate::single_instance::activate_main_window);
+            }
+
             // 语言切换同步（设置页切换后 rust_i18n 全局 locale 即变，轮询捕获后重建文案）
             let locale = crate::i18n::current();
             if locale != shown_locale {
@@ -102,7 +107,7 @@ fn build(cx: &mut App) -> Result<(), String> {
                         crate::services::toggle_accelerate();
                     }
                     MENU_OPEN => {
-                        crate::single_instance::focus_main_window();
+                        let _ = cx.update(crate::single_instance::activate_main_window);
                     }
                     MENU_QUIT => {
                         tracing::info!("托盘：退出（随后执行引擎 shutdown + 终端代理还原）");
@@ -124,7 +129,7 @@ fn build(cx: &mut App) -> Result<(), String> {
                     ..
                 } = event
                 {
-                    crate::single_instance::focus_main_window();
+                    let _ = cx.update(crate::single_instance::activate_main_window);
                 }
             }
         }
