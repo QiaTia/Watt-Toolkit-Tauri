@@ -59,7 +59,7 @@ urlencoding = "2"
 once_cell = "1"
 chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"
-rquickjs = "0.12"
+rquickjs = "0.15"
 
 watt-core = { path = "crates/watt-core" }
 watt-cert = { path = "crates/watt-cert" }

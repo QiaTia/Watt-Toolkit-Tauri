@@ -12,7 +12,8 @@
 //! ```
 //!
 //! - `WATT_VERIFY_FILE`：已下载的安装包路径（任意平台产物）
-//! - `WATT_VERIFY_SIG`：对应 `.sig` 资产原文（minisign 签名文本，非 base64 包裹）
+//! - `WATT_VERIFY_SIG`：对应 `.sig` 资产内容（Release 资产为 base64 包裹形态，
+//!   与 latest.json `signature` 字段同源；亦兼容 minisign 签名原文）
 //! - `WATT_VERIFY_VERSION`：期望版本（可选；`.sig` 的 trusted comment 仅含 file 字段时不校验版本）
 
 use base64::Engine as _;
