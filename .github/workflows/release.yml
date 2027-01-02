@@ -184,15 +184,19 @@ jobs:
           $bin = Join-Path (Get-Location) "target\${{ matrix.rust_target }}\release\watt-toolkit-gpui.exe"
           $icon = Join-Path (Get-Location) "app\icons\icon.ico"
           $setup = "Watt.Toolkit_${env:VERSION}_${{ matrix.setup_suffix }}-setup.exe"
+          # NSIS 相对 OutFile 相对「脚本目录」解析（本轮实测产物落 scripts\packaging\），必须传绝对路径
+          $outfile = Join-Path (Get-Location) $setup
           & $env:MAKENSIS `
             "/DVERSION=$env:VERSION" `
             "/DBIN=$bin" `
             "/DICON=$icon" `
-            "/DOUTFILE=$setup" `
+            "/DOUTFILE=$outfile" `
             "scripts\packaging\windows-gpui.nsi"
           if ($LASTEXITCODE -ne 0) { throw "makensis 失败" }
-          $item = Get-Item $setup
+          $item = Get-Item $outfile
           if ($item.Length -lt 1MB) { throw "安装包体积异常: $($item.Length) 字节" }
+          Move-Item $outfile $setup -Force
+          $item = Get-Item $setup
           $item | Select-Object Name, Length
 
       - name: Upload installer to Release
