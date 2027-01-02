@@ -459,5 +459,11 @@ jobs:
             --latest \
             --draft=false \
             --prerelease=false
-          gh release view "$TAG" --json name,tagName,isLatest,isDraft,isPrerelease,assets \
-            --jq '{name, tagName, isLatest, isDraft, isPrerelease, assets: [.assets[].name]}'
+          gh release view "$TAG" --json name,tagName,isDraft,isPrerelease,assets \
+            --jq '{name, tagName, isDraft, isPrerelease, assets: [.assets[].name]}'
+          # gh 没有 isLatest JSON 字段（本轮实测 Unknown JSON field），经 REST 端点核对 latest 指向
+          LATEST_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [ "$LATEST_TAG" != "$TAG" ]; then
+            echo "::error::releases/latest 指向 $LATEST_TAG，应为 $TAG"
+            exit 1
+          fi
