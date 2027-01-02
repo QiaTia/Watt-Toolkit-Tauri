@@ -134,6 +134,9 @@ pub fn set_system_proxy(enable: bool, ip: &str, port: u16) -> Result<(), String>
             RegCloseKey(hkey);
         }
 
+        // 全局键只是兼容视图；WinINET 权威存储（per-connection 二进制）必须
+        // 同步，否则运行中应用回写旧内存态会让「已停止」的代理在重启后复活
+        sync_per_connection_from_global()?;
         notify_settings_changed();
         Ok(())
     }
@@ -213,6 +216,8 @@ pub fn set_system_pac(enable: bool, pac_url: &str) -> Result<(), String> {
             }
         }
 
+        // 同上：AutoConfigURL 的权威存储在 per-connection 二进制，需原子同步
+        sync_per_connection_from_global()?;
         notify_settings_changed();
         Ok(())
     }
@@ -406,6 +411,256 @@ fn notify_settings_changed() {
             std::ptr::null(),
             0,
         );
+    }
+}
+
+/// ——— WinINET per-connection 同步（修复「停止加速后死代理残留」缺陷） ———
+///
+/// 背景（2027-01-02 实机确认）：旧实现只写全局键（ProxyEnable / ProxyServer /
+/// AutoConfigURL）再广播 SETTINGS_CHANGED，但 WinINET 的**权威存储**是
+/// `HKCU\...\Connections\DefaultConnectionSettings` 二进制，而运行中的应用
+/// （各进程自己的 wininet 内存态）可能把「启用期间的旧状态」回写该二进制。
+/// 结果：全局键已还原、二进制却残留「代理启用 + 127.0.0.1:26501 + PAC URL」，
+/// 用户重启电脑后所有走系统代理的应用（Chromium/Electron）仍连死代理
+/// （ECONNREFUSED 127.0.0.1:26501）。
+///
+/// 正解：写完全局键后调 `INTERNET_OPTION_PER_CONNECTION_OPTION`（LAN 连接，
+/// pszConnection=NULL）原子更新二进制 + 内存态，再广播刷新。
+#[cfg(target_os = "windows")]
+fn sync_per_connection_from_global() -> Result<(), String> {
+    win_per_conn::sync_from_global()
+}
+
+#[cfg(target_os = "windows")]
+mod win_per_conn {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Networking::WinInet::{
+        InternetQueryOptionW, InternetSetOptionW, INTERNET_OPTION_PER_CONNECTION_OPTION,
+        INTERNET_PER_CONN_AUTOCONFIG_URL, INTERNET_PER_CONN_FLAGS,
+        INTERNET_PER_CONN_OPTION_LISTW, INTERNET_PER_CONN_OPTIONW,
+        INTERNET_PER_CONN_OPTIONW_0, INTERNET_PER_CONN_PROXY_BYPASS,
+        INTERNET_PER_CONN_PROXY_SERVER, PROXY_TYPE_AUTO_DETECT, PROXY_TYPE_AUTO_PROXY_URL,
+        PROXY_TYPE_DIRECT, PROXY_TYPE_PROXY,
+    };
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+        REG_EXPAND_SZ, REG_SZ,
+    };
+
+    const SETTINGS_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+    /// flags 计算纯函数：跟随全局键状态；保留既有「自动检测设置」位，
+    /// 避免静默改变用户在 Windows 设置面板里的开关。
+    fn compute_flags(proxy_enable: bool, has_pac: bool, current: u32) -> u32 {
+        let mut flags = PROXY_TYPE_DIRECT;
+        if proxy_enable {
+            flags |= PROXY_TYPE_PROXY;
+        }
+        if has_pac {
+            flags |= PROXY_TYPE_AUTO_PROXY_URL;
+        }
+        flags | (current & PROXY_TYPE_AUTO_DETECT)
+    }
+
+    fn to_wide_z(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// 读取全局键快照（ProxyEnable / ProxyServer / ProxyOverride / AutoConfigURL）
+    fn read_global() -> (bool, Option<String>, Option<String>, Option<String>) {
+        // 注册表 API 一律要求 NUL 结尾字符串（与外层 to_wide 不同）
+        fn to_wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+        unsafe {
+            let subkey = to_wide(SETTINGS_SUBKEY);
+            let mut hkey: HKEY = std::ptr::null_mut();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+                return (false, None, None, None);
+            }
+            let read_dword = |name: &str| -> Option<u32> {
+                let mut v: u32 = 0;
+                let mut size = std::mem::size_of::<u32>() as u32;
+                let st = RegQueryValueExW(
+                    hkey,
+                    to_wide(name).as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    &mut v as *mut u32 as *mut u8,
+                    &mut size,
+                );
+                (st == 0 && size == 4).then_some(v)
+            };
+            let read_string = |name: &str| -> Option<String> {
+                let mut ty: u32 = 0;
+                let mut len: u32 = 0;
+                let st = RegQueryValueExW(
+                    hkey,
+                    to_wide(name).as_ptr(),
+                    std::ptr::null(),
+                    &mut ty,
+                    std::ptr::null_mut(),
+                    &mut len,
+                );
+                if st != 0
+                    || (ty != REG_SZ && ty != REG_EXPAND_SZ)
+                    || len == 0
+                    || len > 8192
+                    || len % 2 != 0
+                {
+                    return None;
+                }
+                let mut buf = vec![0u16; (len / 2) as usize];
+                let st = RegQueryValueExW(
+                    hkey,
+                    to_wide(name).as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr() as *mut u8,
+                    &mut len,
+                );
+                if st != 0 {
+                    return None;
+                }
+                buf.truncate(len as usize / 2);
+                let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+                let text = String::from_utf16_lossy(&buf[..end]);
+                (!text.is_empty()).then_some(text)
+            };
+            let proxy_enable = read_dword("ProxyEnable").unwrap_or(0) == 1;
+            let server = read_string("ProxyServer");
+            let bypass = read_string("ProxyOverride");
+            let pac = read_string("AutoConfigURL");
+            RegCloseKey(hkey);
+            (proxy_enable, server, bypass, pac)
+        }
+    }
+
+    /// 查询当前 LAN 连接 flags（保留 AUTO_DETECT 位用）；失败返回 0
+    pub fn query_current_flags() -> u32 {
+        let mut option = INTERNET_PER_CONN_OPTIONW {
+            dwOption: INTERNET_PER_CONN_FLAGS,
+            Value: INTERNET_PER_CONN_OPTIONW_0 { dwValue: 0 },
+        };
+        let mut list = INTERNET_PER_CONN_OPTION_LISTW {
+            dwSize: std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+            pszConnection: std::ptr::null_mut(),
+            dwOptionCount: 1,
+            dwOptionError: 0,
+            pOptions: &mut option,
+        };
+        let mut size = std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32;
+        let ok = unsafe {
+            InternetQueryOptionW(
+                std::ptr::null(),
+                INTERNET_OPTION_PER_CONNECTION_OPTION,
+                &mut list as *mut _ as *mut core::ffi::c_void,
+                &mut size,
+            )
+        };
+        if ok != 0 {
+            unsafe { option.Value.dwValue }
+        } else {
+            0
+        }
+    }
+
+    /// 按全局键状态原子更新 LAN 连接（pszConnection=NULL）：
+    /// 二进制 + 内存 + 生效一次完成，杜绝「全局键已清、二进制残留」的失步。
+    pub fn sync_from_global() -> Result<(), String> {
+        let (proxy_enable, server, bypass, pac) = read_global();
+        let current = query_current_flags();
+        let flags = compute_flags(proxy_enable, pac.is_some(), current);
+
+        // keep 保活 pszValue 指向的缓冲，必须覆盖 InternetSetOptionW 调用期
+        let mut keep: Vec<Vec<u16>> = Vec::new();
+        let mut options: Vec<INTERNET_PER_CONN_OPTIONW> = Vec::with_capacity(4);
+        options.push(INTERNET_PER_CONN_OPTIONW {
+            dwOption: INTERNET_PER_CONN_FLAGS,
+            Value: INTERNET_PER_CONN_OPTIONW_0 { dwValue: flags },
+        });
+        if proxy_enable {
+            if let Some(addr) = &server {
+                keep.push(to_wide_z(addr));
+                options.push(INTERNET_PER_CONN_OPTIONW {
+                    dwOption: INTERNET_PER_CONN_PROXY_SERVER,
+                    Value: INTERNET_PER_CONN_OPTIONW_0 {
+                        pszValue: keep.last_mut().unwrap().as_mut_ptr(),
+                    },
+                });
+            }
+            if let Some(list) = &bypass {
+                keep.push(to_wide_z(list));
+                options.push(INTERNET_PER_CONN_OPTIONW {
+                    dwOption: INTERNET_PER_CONN_PROXY_BYPASS,
+                    Value: INTERNET_PER_CONN_OPTIONW_0 {
+                        pszValue: keep.last_mut().unwrap().as_mut_ptr(),
+                    },
+                });
+            }
+        }
+        if let Some(url) = &pac {
+            keep.push(to_wide_z(url));
+            options.push(INTERNET_PER_CONN_OPTIONW {
+                dwOption: INTERNET_PER_CONN_AUTOCONFIG_URL,
+                Value: INTERNET_PER_CONN_OPTIONW_0 {
+                    pszValue: keep.last_mut().unwrap().as_mut_ptr(),
+                },
+            });
+        }
+
+        let mut list = INTERNET_PER_CONN_OPTION_LISTW {
+            dwSize: std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+            pszConnection: std::ptr::null_mut(),
+            dwOptionCount: options.len() as u32,
+            dwOptionError: 0,
+            pOptions: options.as_mut_ptr(),
+        };
+        let ok = unsafe {
+            InternetSetOptionW(
+                std::ptr::null(),
+                INTERNET_OPTION_PER_CONNECTION_OPTION,
+                &mut list as *mut _ as *mut core::ffi::c_void,
+                std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+            )
+        };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(format!("per-connection 代理同步失败: {err:#x}"));
+        }
+        super::notify_settings_changed();
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn compute_flags_follows_global_state() {
+            // 干净停用 → 仅 DIRECT（保留 AUTO_DETECT 位）
+            assert_eq!(compute_flags(false, false, 0), PROXY_TYPE_DIRECT);
+            // 用户原本开了「自动检测设置」→ 保留
+            assert_eq!(
+                compute_flags(false, false, PROXY_TYPE_AUTO_DETECT),
+                PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_DETECT
+            );
+            // System 模式启用
+            assert_eq!(
+                compute_flags(true, false, 0),
+                PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY
+            );
+            // PAC 模式启用
+            assert_eq!(
+                compute_flags(false, true, 0),
+                PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_PROXY_URL
+            );
+            // 二者并存（System 模式启用且用户原有 PAC）
+            assert_eq!(
+                compute_flags(true, true, 0),
+                PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY | PROXY_TYPE_AUTO_PROXY_URL
+            );
+        }
     }
 }
 
@@ -1422,6 +1677,9 @@ mod win_backup {
             return Err(format!("还原系统代理设置失败: {e}"));
         }
         delete_tree(backup_subkey);
+        // 快照还原只写了全局键；per-connection 二进制（权威存储）必须一并
+        // 同步到还原后的状态，否则残留的「引擎代理」会存活到下次重启
+        super::sync_per_connection_from_global()?;
         notify_settings_changed();
         Ok(true)
     }
@@ -1577,5 +1835,68 @@ mod tests {
         assert!(names.iter().any(|s| s == "192.168.*"));
         assert!(names.iter().any(|s| s == "api.steampp.net"));
         assert!(names.iter().any(|s| s == "172.31.*"));
+    }
+
+    /// 真实链路回归（改动本机系统代理，测毕还原，故默认 ignored）：
+    /// `cargo test -p watt-core --lib per_conn_roundtrip_resets_binary -- --ignored --nocapture`
+    ///
+    /// 验证修复「停止加速后死代理残留」：启停后**生效层**（WinINET per-connection
+    /// 内存态 flags）必须立即正确。注意二进制落盘是异步的（WinINET 在各进程
+    /// 退出时 flush 自己的内存态），因此**不能**同步断言注册表二进制内容——
+    /// 本测试结束时进程退出，会把停用态 flush 落盘，最终以 DIRECT 收尾。
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "改动本机系统代理，人工跑"]
+    fn per_conn_roundtrip_resets_binary() {
+        use windows_sys::Win32::Networking::WinInet::{
+            PROXY_TYPE_AUTO_PROXY_URL, PROXY_TYPE_AUTO_DETECT, PROXY_TYPE_DIRECT,
+            PROXY_TYPE_PROXY,
+        };
+        use win_per_conn::query_current_flags;
+
+        // 前置：无条件恢复干净状态（清除可能的引擎残留）
+        let was_enabled = {
+            let f = query_current_flags();
+            f & PROXY_TYPE_PROXY != 0
+        };
+        if was_enabled {
+            set_system_pac(false, "").ok();
+            set_system_proxy(false, "", 0).ok();
+        }
+        assert_eq!(
+            query_current_flags() & PROXY_TYPE_PROXY,
+            0,
+            "前置清理后不应处于手动代理态"
+        );
+
+        // 1) System 启用 → 生效层 flags 立即含 PROXY
+        set_system_proxy(true, "127.0.0.1", 26501).expect("启用系统代理");
+        assert_ne!(
+            query_current_flags() & PROXY_TYPE_PROXY,
+            0,
+            "启用后生效层 flags 应含 PROXY_TYPE_PROXY"
+        );
+
+        // 2) 停用 → 生效层立即回到 DIRECT（修复目标：杜绝死代理残留生效）
+        set_system_proxy(false, "", 0).expect("停用系统代理");
+        assert_eq!(
+            query_current_flags() & PROXY_TYPE_PROXY,
+            0,
+            "停用后生效层不得残留 PROXY_TYPE_PROXY"
+        );
+        let (enabled, _, _) = get_system_proxy_status();
+        assert!(!enabled, "全局键 ProxyEnable 应为 0");
+
+        // 3) PAC 启停同样立即生效
+        set_system_pac(true, "http://127.0.0.1:26501/pac").expect("启用 PAC");
+        assert_ne!(query_current_flags() & PROXY_TYPE_AUTO_PROXY_URL, 0);
+        set_system_pac(false, "").expect("停用 PAC");
+        assert_eq!(
+            query_current_flags() & (PROXY_TYPE_AUTO_PROXY_URL | PROXY_TYPE_PROXY),
+            0,
+            "停用 PAC 后生效层不得残留 AUTO_PROXY_URL / PROXY"
+        );
+        assert_ne!(query_current_flags() & PROXY_TYPE_DIRECT, 0, "应保持 DIRECT");
+        let _ = (PROXY_TYPE_AUTO_DETECT,);
     }
 }
