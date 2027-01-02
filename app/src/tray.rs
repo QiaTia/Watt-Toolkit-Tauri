@@ -10,7 +10,8 @@
 //!   「打开主面板」、「退出」（退出后由 `main` 执行引擎 shutdown + 终端代理还原）。
 //!
 //! 菜单文案由本模块在主线程轮询 `services::is_engine_running()` 同步（`muda::MenuItem` 为
-//! `Rc` 内部可变，不可跨线程），引擎状态变更由 `services` 的 tokio 桥接写入原子量。
+//! `Rc` 内部可变，不可跨线程），引擎状态变更由 `services` 的 tokio 桥接写入原子量；
+//! 语言切换同样在轮询中检测（`i18n::current()` 变化时重建三项文案），即时生效无需重启。
 
 use std::time::Duration;
 
@@ -68,7 +69,10 @@ fn build(cx: &mut App) -> Result<(), String> {
     cx.spawn(async move |cx| {
         let _tray: TrayIcon = tray;
         let toggle = toggle;
+        let open = open;
+        let quit = quit;
         let mut shown_running = running;
+        let mut shown_locale = crate::i18n::current();
 
         loop {
             cx.background_executor()
@@ -80,6 +84,15 @@ fn build(cx: &mut App) -> Result<(), String> {
             if running != shown_running {
                 toggle.set_text(toggle_label(running));
                 shown_running = running;
+            }
+
+            // 语言切换同步（设置页切换后 rust_i18n 全局 locale 即变，轮询捕获后重建文案）
+            let locale = crate::i18n::current();
+            if locale != shown_locale {
+                open.set_text(crate::i18n::t("tray.open"));
+                quit.set_text(crate::i18n::t("tray.quit"));
+                toggle.set_text(toggle_label(running));
+                shown_locale = locale;
             }
 
             while let Ok(event) = MenuEvent::receiver().try_recv() {
