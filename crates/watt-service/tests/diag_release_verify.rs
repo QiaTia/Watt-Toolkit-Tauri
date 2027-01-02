@@ -7,7 +7,7 @@
 //! ```bash
 //! WATT_VERIFY_FILE=/tmp/watt-x64.exe \
 //! WATT_VERIFY_SIG=/tmp/watt-x64.exe.sig \
-//! WATT_VERIFY_VERSION=1.0.0-gpui.1 \
+//! WATT_VERIFY_VERSION=1.0.0-gpui.2 \
 //! cargo test -p watt-service --test diag_release_verify -- --ignored --nocapture
 //! ```
 //!

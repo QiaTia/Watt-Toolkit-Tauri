@@ -9307,7 +9307,7 @@ dependencies = [
 
 [[package]]
 name = "watt-cert"
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -9335,7 +9335,7 @@ dependencies = [
 
 [[package]]
 name = "watt-cloud"
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 dependencies = [
  "reqwest 0.13.5",
  "rustls",
@@ -9349,7 +9349,7 @@ dependencies = [
 
 [[package]]
 name = "watt-config"
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 dependencies = [
  "dirs 5.0.1",
  "regex",
@@ -9362,7 +9362,7 @@ dependencies = [
 
 [[package]]
 name = "watt-core"
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 dependencies = [
  "base64 0.22.1",
  "brotli",
@@ -9403,7 +9403,7 @@ dependencies = [
 
 [[package]]
 name = "watt-dns"
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 dependencies = [
  "futures",
  "hickory-resolver",
@@ -9418,7 +9418,7 @@ dependencies = [
 
 [[package]]
 name = "watt-elevate"
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
@@ -9427,7 +9427,7 @@ dependencies = [
 
 [[package]]
 name = "watt-hosts"
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -9437,7 +9437,7 @@ dependencies = [
 
 [[package]]
 name = "watt-privhelper"
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 dependencies = [
  "libc",
  "serde",
@@ -9448,7 +9448,7 @@ dependencies = [
 
 [[package]]
 name = "watt-script"
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 dependencies = [
  "futures",
  "rquickjs",
@@ -9461,7 +9461,7 @@ dependencies = [
 
 [[package]]
 name = "watt-service"
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -9486,7 +9486,7 @@ dependencies = [
 
 [[package]]
 name = "watt-toolkit-gpui"
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 dependencies = [
  "chrono",
  "dirs 6.0.0",

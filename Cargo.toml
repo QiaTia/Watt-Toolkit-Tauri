@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0-gpui.1"
+version = "1.0.0-gpui.2"
 edition = "2021"
 license = "GPL-3.0"
 repository = "https://github.com/WattToolkit/WattToolkit"
