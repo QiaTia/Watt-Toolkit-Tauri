@@ -18,6 +18,11 @@ import sys
 from ctypes import wintypes
 from pathlib import Path
 
+# Windows runner 控制台默认 cp1252，中文输出会 UnicodeEncodeError（补丁已写完仍判失败）
+if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 RT_MANIFEST = 24
 LANG_EN_US = 0x0409
 
