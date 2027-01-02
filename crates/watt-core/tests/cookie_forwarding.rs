@@ -13,6 +13,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod common;
+
+use common::connect_retry;
 use http_body_util::BodyExt;
 use hyper::header::{COOKIE, USER_AGENT};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -111,9 +114,7 @@ async fn h2_get_with_split_cookies(
     config.alpn_protocols = vec![b"h2".to_vec()];
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
 
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .unwrap();
+    let tcp = connect_retry(("127.0.0.1", port)).await;
     let tls = connector
         .connect(
             rustls::pki_types::ServerName::try_from(host.to_string()).unwrap(),

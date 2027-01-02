@@ -13,6 +13,9 @@
 //! 10. 服务端脚本钩子（Phase 4b）
 //! 11. 正向代理（Phase 5）：CONNECT 纯隧道直连 / CONNECT MITM / 绝对 URI / PAC 端点
 
+mod common;
+
+use common::connect_retry;
 use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
 use hyper::Request;
@@ -138,7 +141,7 @@ async fn spawn_http_proxy(
 
 /// 原始 HTTP/1.1 GET 请求（Connection: close）
 async fn raw_http_get(addr: SocketAddr, host: &str, path: &str, extra: &[(&str, &str)]) -> String {
-    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut stream = connect_retry(addr).await;
     let mut req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
     for (k, v) in extra {
         req.push_str(&format!("{k}: {v}\r\n"));
@@ -463,7 +466,7 @@ async fn test_mitm_https_chain() {
 
         // 客户端 TLS（信任 CA，SNI = 域名）
         let connector = ca_trusting_connector(&ca);
-        let tcp = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+        let tcp = connect_retry(proxy_addr).await;
         let mut tls = connector
             .connect(
                 rustls::pki_types::ServerName::try_from("secure.example.com".to_string()).unwrap(),
@@ -541,7 +544,7 @@ async fn test_socks5_tunnel() {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         tokio::spawn(run_socks5_listener(listener, ctx, shutdown_rx));
 
-        let mut stream = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+        let mut stream = connect_retry(proxy_addr).await;
 
         // SOCKS5 握手（无认证）
         stream.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
@@ -814,7 +817,7 @@ async fn test_forward_proxy_connect_tunnel_direct() {
         let ca = Arc::new(CaCertificate::generate().unwrap());
         let (proxy_addr, _shutdown) = spawn_forward_proxy(ctx, ca, "127.0.0.1:26501").await;
 
-        let mut stream = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+        let mut stream = connect_retry(proxy_addr).await;
         stream
             .write_all(
                 format!(
@@ -861,7 +864,7 @@ async fn test_forward_proxy_connect_mitm() {
         let ca = Arc::new(CaCertificate::generate().unwrap());
         let (proxy_addr, _shutdown) = spawn_forward_proxy(ctx, ca.clone(), "127.0.0.1:26501").await;
 
-        let mut stream = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+        let mut stream = connect_retry(proxy_addr).await;
         stream
             .write_all(b"CONNECT fwd-mitm.example.com:443 HTTP/1.1\r\nHost: fwd-mitm.example.com:443\r\n\r\n")
             .await
@@ -907,7 +910,7 @@ async fn test_forward_proxy_absolute_uri() {
         let ca = Arc::new(CaCertificate::generate().unwrap());
         let (proxy_addr, _shutdown) = spawn_forward_proxy(ctx, ca, "127.0.0.1:26501").await;
 
-        let mut stream = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+        let mut stream = connect_retry(proxy_addr).await;
         stream
             .write_all(
                 b"GET http://abs.example.com/abs/path?k=v HTTP/1.1\r\nHost: abs.example.com\r\nConnection: close\r\n\r\n",
@@ -948,7 +951,7 @@ async fn test_forward_proxy_pac_endpoint() {
         let ca = Arc::new(CaCertificate::generate().unwrap());
         let (proxy_addr, _shutdown) = spawn_forward_proxy(ctx, ca, "127.0.0.1:26501").await;
 
-        let mut stream = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+        let mut stream = connect_retry(proxy_addr).await;
         stream
             .write_all(b"GET /pac HTTP/1.1\r\nHost: 127.0.0.1:26501\r\nConnection: close\r\n\r\n")
             .await
@@ -1014,7 +1017,7 @@ async fn test_forward_proxy_mitm_http2_authority_without_host_header() {
         let (proxy_addr, _shutdown) = spawn_forward_proxy(ctx, ca.clone(), "127.0.0.1:26501").await;
 
         // 1) CONNECT 建隧道
-        let mut stream = tokio::net::TcpStream::connect(proxy_addr).await.unwrap();
+        let mut stream = connect_retry(proxy_addr).await;
         stream
             .write_all(b"CONNECT h2.example.com:443 HTTP/1.1\r\nHost: h2.example.com:443\r\n\r\n")
             .await
